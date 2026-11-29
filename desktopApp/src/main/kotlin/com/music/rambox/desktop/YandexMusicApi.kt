@@ -354,12 +354,60 @@ internal object YandexMusicApi {
 
     suspend fun moodGenreArtwork(
         browseId: String,
-        params: String?,
-    ): Result<String?> = moodGenreShelves(browseId, params).map { shelves ->
-        shelves.asSequence()
-            .flatMap { it.items.asSequence() }
-            .mapNotNull { it.thumbnailUrl }
-            .firstOrNull()
+        @Suppress("UNUSED_PARAMETER") params: String?,
+    ): Result<String?> = runCatching {
+        val token = activeToken()
+        when (browseId) {
+            "ym:explore:daily" -> personalPlaylistShelf(token, "daily", "Плейлист дня").items.firstOrNull()?.thumbnailUrl
+            "ym:explore:stash" -> personalPlaylistShelf(token, "missedLikes", "Тайник").items.firstOrNull()?.thumbnailUrl
+            "ym:explore:premiere" -> personalPlaylistShelf(token, "recentTracks", "Премьера").items.firstOrNull()?.thumbnailUrl
+            "ym:explore:dejavu" -> personalPlaylistShelf(token, "neverHeard", "Дежавю").items.firstOrNull()?.thumbnailUrl
+            "ym:explore:podcasts" -> personalPlaylistShelf(token, "podcasts", "Подкасты недели").items.firstOrNull()?.thumbnailUrl
+            "ym:explore:hits", "ym:explore:radio", "ym:explore:world" -> {
+                val world = browseId == "ym:explore:world"
+                val chart = request(token, "/landing3/chart/${if (world) "world" else "russia"}")
+                    .obj("result") ?: return@runCatching null
+                val rows = (chart.obj("chart") ?: chart).array("tracks").orEmpty()
+                rows.firstNotNullOfOrNull { (it.obj("track") ?: it).asTrack()?.thumbnailUrl }
+            }
+            "ym:explore:trends" -> {
+                val landing = request(token, "/landing3/new-releases").obj("result")
+                    ?: return@runCatching null
+                val id = (landing["newReleases"] as? JsonArray).orEmpty()
+                    .firstNotNullOfOrNull { it.jsonPrimitive.contentOrNull?.takeIf { value -> value.matches(Regex("\\d+")) } }
+                    ?: return@runCatching null
+                request(token, "/albums/$id/with-tracks").obj("result")?.coverUrl()
+            }
+            "ym:explore:playlists" -> {
+                val landing = request(token, "/landing3/new-playlists").obj("result")
+                    ?: return@runCatching null
+                val first = landing.array("newPlaylists").orEmpty().firstOrNull()
+                    ?: return@runCatching null
+                val uid = first.string("uid") ?: return@runCatching null
+                val kind = first.string("kind") ?: return@runCatching null
+                request(token, "/users/$uid/playlists/$kind").obj("result")?.coverUrl()
+            }
+            "ym:explore:recommendations" -> {
+                val uid = _account.value?.uid ?: accountFor(token).uid
+                val landing = request(
+                    token,
+                    "/landing3?blocks=personalplaylists,playlists,albums,new-playlists,new-releases&eitherUserId=${enc(uid)}",
+                ).obj("result") ?: return@runCatching null
+                landing.array("blocks").orEmpty()
+                    .asSequence()
+                    .flatMap { (it["entities"] as? JsonArray).orEmpty().asSequence() }
+                    .mapNotNull { entity ->
+                        val data = entity.obj("data") ?: return@mapNotNull null
+                        when (entity.string("type")) {
+                            "personal-playlist" -> data.obj("data")?.coverUrl()
+                            "playlist", "album" -> data.coverUrl()
+                            else -> null
+                        }
+                    }
+                    .firstOrNull()
+            }
+            else -> null
+        }
     }
 
     private suspend fun loadExploreShelves(token: String, browseId: String): List<HomeShelf> {
