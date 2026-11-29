@@ -131,6 +131,14 @@ jobs:
           jar=$(ls desktopApp/build/compose/binaries/main/app/LUMEN.app/Contents/app/desktopApp*.jar)
           jar tf "$jar" | grep -q 'models/.*\.onnx'
 
+      - name: Upload macOS distributable
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumen-macos-app
+          path: desktopApp/build/compose/binaries/main/app/LUMEN.app
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@v4
