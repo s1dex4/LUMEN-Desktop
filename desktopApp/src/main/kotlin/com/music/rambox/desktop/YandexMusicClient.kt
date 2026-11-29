@@ -577,8 +577,10 @@ internal object YandexMusicClient {
     /** Resolves a playable MP3 URL through Yandex's short-lived signed manifest. */
     suspend fun stream(song: Song, maxKbps: Int = Int.MAX_VALUE): Result<DesktopStream> = runCatching {
         val token = tokenOrNull() ?: error("Подключи аккаунт Яндекс Музыки.")
+        require(isYandexTrackKey(song.videoId)) {
+            "Для воспроизведения нужен ID трека из каталога Яндекс Музыки."
+        }
         val trackId = trackId(song)
-        require(trackId.isNotBlank()) { "Не удалось определить ID трека Яндекс Музыки." }
 
         val info = apiJson(token, "/tracks/$trackId/download-info")
             .objectOrEmpty()["result"].arrayOrEmpty()
@@ -624,6 +626,7 @@ internal object YandexMusicClient {
     /** Returns either synced LRC or plain TEXT, with LRC preferred. */
     suspend fun lyrics(song: Song, format: String = "LRC"): Result<String> = runCatching {
         val token = tokenOrNull() ?: error("Подключи аккаунт Яндекс Музыки.")
+        require(isYandexTrackKey(song.videoId)) { "Для текста песни нужен ID трека Яндекс Музыки." }
         val id = trackId(song)
         val timestamp = System.currentTimeMillis() / 1_000L
         val signature = hmacSignature("$id$timestamp")
