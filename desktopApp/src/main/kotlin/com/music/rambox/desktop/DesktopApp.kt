@@ -1333,6 +1333,21 @@ fun RamBoxDesktopApp() {
 
     fun playNext() {
         if (DesktopListenTogether.state.value.controlsLocked) return
+        val current = playbackEngine.state.value
+        val hasNext = liveQueue.hasNext ||
+            (repeatMode == DesktopRepeatMode.ALL && liveQueue.songs.isNotEmpty()) ||
+            DesktopAutoplay.enabled(DesktopListenTogether.state.value, autoplay)
+        if (hasNext && current.song?.radioName == "Моя волна" &&
+            (current.durationMs <= 0L || current.positionMs < current.durationMs - 1_500L)
+        ) {
+            scope.launch(Dispatchers.IO) {
+                YandexMusicClient.waveFeedback(
+                    "skip",
+                    current.song,
+                    totalPlayedSeconds = (current.positionMs / 1_000L).toInt(),
+                ).onFailure { DesktopTrackLog.log("my-wave: skip failed: ${it.message}") }
+            }
+        }
         when {
             liveQueue.hasNext -> {
                 liveQueue = liveQueue.next()
@@ -1360,6 +1375,16 @@ fun RamBoxDesktopApp() {
 
         // Within 10 seconds, Previous goes to the previous song in queue.
         if (!liveQueue.hasPrevious) return
+        val current = playbackEngine.state.value
+        if (current.song?.radioName == "Моя волна") {
+            scope.launch(Dispatchers.IO) {
+                YandexMusicClient.waveFeedback(
+                    "skip",
+                    current.song,
+                    totalPlayedSeconds = (current.positionMs / 1_000L).toInt(),
+                ).onFailure { DesktopTrackLog.log("my-wave: skip failed: ${it.message}") }
+            }
+        }
         liveQueue = liveQueue.previous()
         playCurrent()
     }
@@ -1880,6 +1905,35 @@ fun RamBoxDesktopApp() {
         DesktopScrobbling.onPlaybackStateChanged(playback)
         DesktopWindowsMedia.publish(playback)
     }
+    LaunchedEffect(yandexConnected, playback.song?.videoId, playback.isPlaying) {
+        val song = playback.song ?: return@LaunchedEffect
+        if (!yandexConnected || !playback.isPlaying || song.radioName != "Моя волна") return@LaunchedEffect
+        val songId = song.videoId
+        val started = withContext(Dispatchers.IO) {
+            YandexMusicClient.waveFeedback("trackStarted", song).onFailure {
+                DesktopTrackLog.log("my-wave: trackStarted failed: ${it.message}")
+            }
+        }
+        var finishSent = false
+        while (currentCoroutineContext().isActive) {
+            delay(500L)
+            val snapshot = playbackEngine.state.value
+            if (snapshot.song?.videoId != songId) break
+            val duration = snapshot.durationMs
+            if (snapshot.isPlaying && duration > 0L && snapshot.positionMs >= duration - 1_500L && !finishSent) {
+                finishSent = true
+                withContext(Dispatchers.IO) {
+                    YandexMusicClient.waveFeedback(
+                        "trackFinished",
+                        song,
+                        totalPlayedSeconds = (duration / 1_000L).toInt(),
+                    ).onFailure { DesktopTrackLog.log("my-wave: trackFinished failed: ${it.message}") }
+                }
+            }
+            if (duration > 0L && snapshot.positionMs < duration / 2L) finishSent = false
+            if (!snapshot.isPlaying && snapshot.positionMs < duration - 1_500L) break
+        }
+    }
     // Refetched on opening the page rather than cached for the session: the
     // point of it is that something played elsewhere shows up here.
     LaunchedEffect(destination, yandexConnected, sessionRevision) {
@@ -2054,7 +2108,14 @@ fun RamBoxDesktopApp() {
         when {
             videoId != null -> {
                 val source = shelfTitle?.let { DesktopQueueSource(it, PlaybackSourceType.HOME) }
-                playSong(item.toSong(), source = source)
+                val song = item.toSong().let { row ->
+                    if (shelfTitle.equals("Моя волна", ignoreCase = true)) {
+                        row.copy(radioName = "Моя волна", playbackSource = "Моя волна")
+                    } else {
+                        row
+                    }
+                }
+                playSong(song, source = source)
             }
             // An artist is a page of its own, not a list of tracks with a photograph on top.
             browseTypeOf(browseId.orEmpty()) == BrowseType.ARTIST ->
