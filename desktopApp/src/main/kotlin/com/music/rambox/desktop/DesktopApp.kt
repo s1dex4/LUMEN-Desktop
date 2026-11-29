@@ -514,7 +514,7 @@ fun RamBoxDesktopApp() {
             title = { Text(DesktopStrings["d_update_available", "Update available"]) },
             text = {
                 Text(
-                    "RamBox ${update.version} is out — you have ${DesktopUpdateChecker.currentVersion}." +
+                    "LUMEN ${update.version} is out — you have ${DesktopUpdateChecker.currentVersion}." +
                         (update.notes?.takeIf { it.isNotBlank() }?.let { "\n\n${it.take(600)}" } ?: ""),
                 )
             },
@@ -535,7 +535,7 @@ fun RamBoxDesktopApp() {
     var query by remember { mutableStateOf("") }
     var searchFilter by remember { mutableStateOf(SearchFilter.ALL) }
     var searchRows by remember { mutableStateOf<List<SearchResult>>(emptyList()) }
-    // What has been searched before, and what YouTube thinks is being typed.
+    // What has been searched before, and what the catalogue thinks is being typed.
     val searchHistory by DesktopSearchHistory.recent.collectAsState()
     // Whether anything has been searched for since the field was last emptied: until then the
     // page shows recent searches rather than a result set.
@@ -717,7 +717,7 @@ fun RamBoxDesktopApp() {
     }
     // The add-to-playlist dialog intentionally keeps only playlists owned by the account. The
     // sidebar is a library browser instead, so it shows the complete paged shelf: owned, saved,
-    // and YouTube's built-in playlists such as Liked Music.
+    // and the catalogue's built-in playlists such as Liked Music.
     val sidebarAccountPlaylists = remember(libraryState) {
         (libraryState as? UiState.Success)?.data?.shelves
             ?.firstOrNull { it.title == PLAYLISTS_SHELF }
@@ -956,7 +956,7 @@ fun RamBoxDesktopApp() {
         persistence.saveDislikedIds(dislikedIds)
         scope.launch {
             DesktopSearchClient.rate(song.videoId, status)
-                .onFailure { DesktopTrackLog.log("youtube: rating ${song.videoId} failed: ${it.message}") }
+                .onFailure { DesktopTrackLog.log("yandex: rating ${song.videoId} failed: ${it.message}") }
         }
     }
 
@@ -1002,7 +1002,7 @@ fun RamBoxDesktopApp() {
     /** Puts a track at the end of what the listener queued — not the end of the queue. */
     fun addToQueue(song: Song) = enqueue(song, next = false)
 
-    /** Starts the station YouTube Music builds around one track. */
+    /** Starts My Wave around the selected track. */
     fun startRadio(song: Song) {
         if (partyTrackChangeBlocked()) return
         val seed = canonicalSong(song).copy(radioName = song.title)
@@ -1116,7 +1116,7 @@ fun RamBoxDesktopApp() {
 
     fun openAlbum(browseId: String) = openCollection(browseId)
 
-    /** Copies the track's YouTube Music link. */
+    /** Copies the track's Yandex Music link. */
     fun shareSong(song: Song) {
         DesktopExternalLinks.copy("https://music.yandex.ru/track/" + song.videoId.removePrefix("yandex:").substringBefore(":"))
         DesktopTrackLog.log("copied a link to '${song.title}'")
@@ -4079,7 +4079,7 @@ private fun DesktopTopBar(
                 // The mark leads the player's own controls, now that the sidebar runs to the top.
                 Image(
                     painter = painterResource(Res.drawable.logo_mark),
-                    contentDescription = "RamBox",
+                    contentDescription = "LUMEN",
                     modifier = Modifier.size(width = 20.dp, height = 24.dp),
                 )
                 Spacer(Modifier.width(14.dp))
@@ -4969,7 +4969,7 @@ private fun DesktopArtistPage(
                                 DesktopEmptyPage(
                                     Icons.Rounded.Person,
                                     "Nothing to show for $name",
-                                    "YouTube Music has no songs or releases on this page.",
+                                    "Яндекс Музыка не вернула песни или релизы для этой страницы.",
                                 )
                             }
                         }
@@ -5901,7 +5901,7 @@ private fun DesktopSettingsScreen(
                         DesktopStrings["d_tray_icon", "Tray icon"],
                         DesktopStrings[
                             "d_show_rambox_in_the_system_tray_with_playback_controls",
-                            "Show RamBox in the system tray, with playback controls",
+                            "Show LUMEN in the system tray, with playback controls",
                         ],
                         trayIconEnabled,
                         onTrayIconChange,
@@ -5911,7 +5911,7 @@ private fun DesktopSettingsScreen(
                             DesktopStrings["d_keep_playing_when_closed", "Keep playing when closed"],
                             DesktopStrings[
                                 "d_closing_the_window_leaves_rambox_in_the_tray_instead_o",
-                                "Closing the window leaves RamBox in the tray instead of quitting",
+                                "Closing the window leaves LUMEN in the tray instead of quitting",
                             ],
                             closeToTray,
                             onCloseToTrayChange,
@@ -6119,7 +6119,7 @@ private fun DesktopSettingsFooter(onLicenses: () -> Unit) {
     )
     Text(
         text = buildAnnotatedString {
-            append("RamBox $version  ")
+            append("LUMEN $version  ")
             withLink(LinkAnnotation.Url("https://github.com/raihan-dev404", linkStyles)) {
                 append("GitHub")
             }
@@ -6147,7 +6147,7 @@ private fun DesktopLicensesPage(onDismiss: () -> Unit) {
             modifier = Modifier.padding(top = 20.dp, bottom = 4.dp),
         )
         Text(
-            DesktopStrings["d_rambox_is_free_software_and_so_is_everything_it_is_bui", "RamBox is free software, and so is everything it is built on."],
+            DesktopStrings["d_rambox_is_free_software_and_so_is_everything_it_is_bui", "LUMEN is free software, and so is everything it is built on."],
             color = DesktopSecondary,
             style = MaterialTheme.typography.bodySmall,
         )
@@ -6357,7 +6357,7 @@ private fun DesktopSourceEditorDialog(
                 Text(
                     DesktopStrings[
                         "d_an_addon_server",
-                        "An addon server — RamBox asks it over plain HTTP and runs no code from it. " +
+                        "An addon server — LUMEN asks it over plain HTTP and runs no code from it. " +
                             "A compatible module index also works and is stored as one.",
                     ],
                     color = DesktopSecondary,
@@ -6678,7 +6678,7 @@ private fun DesktopCollectionSongRow(
     /** Takes this row out of the playlist being read. */
     onRemove: ((Song) -> Unit)? = null,
 ) {
-    // A Spotify track still being matched to YouTube Music, or with no match: listed, but there is
+    // A Spotify track still being matched to Yandex Music, or with no match: listed, but there is
     // nothing yet to play, like, save or remove.
     val unresolved = song.isUnresolvedSpotify
     Row(
