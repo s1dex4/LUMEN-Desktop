@@ -285,7 +285,13 @@ internal object YandexMusicClient {
             .getValueOrNull("library").objectOrEmpty()["tracks"].arrayOrEmpty()
         val ids = likes.mapNotNull { item ->
             val value = item.objectOrEmpty()
-            value.string("id") ?: (item as? JsonPrimitive)?.contentOrNull
+            val id = value.string("id") ?: (item as? JsonPrimitive)?.contentOrNull
+            val albumId = value.string("albumId")
+            when {
+                id.isNullOrBlank() -> null
+                albumId.isNullOrBlank() -> id
+                else -> "$id:$albumId"
+            }
         }.distinct()
         val likedSongs = tracks(ids).getOrThrow()
 
@@ -557,7 +563,10 @@ internal object YandexMusicClient {
     /** Fetches track metadata for a set of ids without relying on search ranking. */
     suspend fun tracks(ids: List<String>): Result<List<Song>> = runCatching {
         val token = tokenOrNull() ?: error("Подключи аккаунт Яндекс Музыки.")
-        val clean = ids.map(::trackIdFromValue).filter(String::isNotBlank).distinct()
+        val clean = ids.map { raw ->
+            val value = raw.removePrefix("yandex:").trim()
+            if (value.contains(':')) value else trackIdFromValue(value)
+        }.filter(String::isNotBlank).distinct()
         if (clean.isEmpty()) return@runCatching emptyList()
         clean.chunked(50).flatMap { batch ->
             val response = apiJson(token, "/tracks?track-ids=${encode(batch.joinToString(","))}")
