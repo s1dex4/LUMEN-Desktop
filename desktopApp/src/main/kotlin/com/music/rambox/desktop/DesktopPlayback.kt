@@ -108,7 +108,7 @@ data class DesktopStreamFormat(
     val isHiRes: Boolean
         get() = isLossless && ((bitDepth ?: 0) > 16 || (sampleRateHz ?: 0) > 48_000)
 
-    /** Lossy, but the top of what lossy gets — a 320kbps AAC rather than YouTube's 160kbps Opus. */
+    /** Lossy, but the top of what lossy gets — the highest MP3 rendition the Yandex catalogue provides. */
     val isHiQuality: Boolean
         get() = !isLossless && (kbps ?: 0) >= HI_QUALITY_KBPS
 
@@ -160,7 +160,7 @@ data class DesktopStreamFormat(
 }
 
 /**
- * A YouTube track's stream, resolved the way the phone resolves it.
+ * A Yandex Music track's stream, resolved against the selected quality ceiling.
  *
  * The phone's own [StreamResolver], shared from `:shared`: InnerTubeX's
  * live-benchmarked client catalog and cipher tiers first, each minted URL
@@ -169,8 +169,8 @@ data class DesktopStreamFormat(
  * whichever client minted the URL.
  */
 internal object DesktopStreamClient {
-    suspend fun resolve(song: Song, @Suppress("UNUSED_PARAMETER") maxKbps: Int = Int.MAX_VALUE): Result<DesktopStream> =
-        YandexMusicClient.stream(song)
+    suspend fun resolve(song: Song, maxKbps: Int = Int.MAX_VALUE): Result<DesktopStream> =
+        YandexMusicClient.stream(song, maxKbps)
 
     suspend fun resolveUrl(song: Song): Result<String> = resolve(song).map(DesktopStream::url)
 }
