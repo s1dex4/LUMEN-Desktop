@@ -569,8 +569,10 @@ data class UserPlaylist(
     val title: String,
     val subtitle: String,
     val thumbnailUrl: String?,
+    /** Optional native page id for catalogues whose playlist ids aren't YouTube VL ids. */
+    val browseIdOverride: String? = null,
 ) {
-    val browseId: String get() = "VL$playlistId"
+    val browseId: String get() = browseIdOverride ?: "VL$playlistId"
 }
 
 /**
