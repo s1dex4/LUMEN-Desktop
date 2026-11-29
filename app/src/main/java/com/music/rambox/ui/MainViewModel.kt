@@ -1756,7 +1756,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         homeSeenTitles.clear()
         _homeLoadingMore.value = false
         val yandex = yandexSource()
-        _homeRecentlyPlayedLoading.value = _signedIn.value
+        _homeRecentlyPlayedLoading.value = _signedIn.value && yandex == null
         // The core feed plus optional YouTube supplements. Yandex's rotor is
         // one complete personalised shelf and has no continuation token.
         val supplements = if (yandex == null) YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS else emptyList()
@@ -1779,9 +1779,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     homeShelfRequestSettled(identity, generation)
                 }
             }
-            if (_signedIn.value) {
+            if (_signedIn.value && yandex == null) {
                 launch {
-                    (yandex?.homeRecentlyPlayed() ?: YtMusicRepository.homeRecentlyPlayed())
+                    YtMusicRepository.homeRecentlyPlayed()
                         .onSuccess { shelf ->
                             if (isCurrentHomeLoad(identity, generation)) {
                                 _homeRecentlyPlayedLoading.value = false
