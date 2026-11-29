@@ -167,7 +167,7 @@ internal class DesktopTrackAnalyzer(
      * is no YouTube copy of it to measure.
      */
     private fun youTubeOpus(song: Song): DesktopStream? = runBlocking {
-        val identity = DesktopSourceRegistry.youTubeIdentity(song)
+        val identity = DesktopSourceRegistry.yandexIdentity(song)
         if (identity == null) {
             DesktopTrackLog.log("automix: no YouTube copy of '${song.title}' to measure")
             return@runBlocking null
