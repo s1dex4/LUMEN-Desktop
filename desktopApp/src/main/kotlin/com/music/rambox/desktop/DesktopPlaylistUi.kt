@@ -235,7 +235,7 @@ private fun NewPlaylistForm(
             Modifier.fillMaxWidth().padding(horizontal = 22.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            PlaylistPrivacy.entries.forEach { option ->
+            PlaylistPrivacy.entries.filter { it != PlaylistPrivacy.UNLISTED }.forEach { option ->
                 PrivacyPill(option.icon, option.label, option == privacy) { privacy = option }
             }
         }
