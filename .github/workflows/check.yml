@@ -90,6 +90,14 @@ jobs:
           # WinRT, so only MSVC can build it and only this job ever does.
           jar tf "$jar" | grep -q 'native/rambox_smtc.dll'
 
+      - name: Upload Windows distributable
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumen-windows-x64
+          path: desktopApp/build/compose/binaries/main/app/LUMEN/
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@v4
@@ -146,8 +154,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           java-version: '17'
           distribution: 'temurin'
