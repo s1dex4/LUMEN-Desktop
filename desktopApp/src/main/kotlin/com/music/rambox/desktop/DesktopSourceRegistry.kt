@@ -14,6 +14,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 
+private val YANDEX_TRACK_KEY = Regex("""^yandex:\\d+(?::\\d+)?$""")
+
+internal fun isYandexTrackKey(value: String): Boolean = YANDEX_TRACK_KEY.matches(value)
+
 /** What playback got to start with, and what is still being looked for. */
 internal class DesktopLiveResolution(
     val stream: DesktopStream,
@@ -101,8 +105,18 @@ internal object DesktopSourceRegistry {
         override val descriptor: DesktopSourceDescriptor
             get() = config.descriptor()
 
-        override suspend fun resolve(song: Song, quality: String?): Result<DesktopStream?> =
-            DesktopStreamClient.resolve(song, yandexCeiling(quality)).map { it.copy(sourceId = config.id) }
+        override suspend fun resolve(song: Song, quality: String?): Result<DesktopStream?> = runCatching {
+            // Queues saved by the old RamBox/YouTube build still carry 11-character video IDs.
+            // Resolve those by title and artist before asking Yandex for a stream URL.
+            val target = if (isYandexTrackKey(song.videoId)) {
+                song
+            } else {
+                yandexMatches(song).firstOrNull()
+                    ?: error("Не удалось найти «${song.title}» в каталоге Яндекс Музыки.")
+            }
+            DesktopStreamClient.resolve(target, yandexCeiling(quality)).getOrThrow()
+                .copy(sourceId = config.id)
+        }
 
         /** Allows an unavailable module/Jio stream to fall back by identity. */
         override suspend fun matches(song: Song): List<Song> = yandexMatches(song)
@@ -534,10 +548,7 @@ internal object DesktopSourceRegistry {
 
     /** Whether this row has a Yandex upload behind it to go back to. */
     fun hasYandexOriginal(song: Song): Boolean =
-        DesktopAddonSource.parseTrack(song.videoId) == null &&
-            DesktopModuleSource.parseTrack(song.videoId) == null &&
-            !song.videoId.startsWith("jiosaavn:") &&
-            song.videoId.isNotBlank()
+        isYandexTrackKey(song.videoId)
 
     /** The configured source a stream came from, for a log line. */
     internal fun sourceNameFor(stream: DesktopStream): String =
