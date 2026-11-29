@@ -3804,24 +3804,44 @@ fun LumenDesktopApp() {
                             downloadInProgress = downloadInProgress,
                             contentPadding = contentPadding,
                         )
-                        destination == DesktopDestination.LISTEN_NOW -> HomeScreen(
-                            state = homeState,
-                            listState = homeListState,
-                            onItemClick = { item, shelfTitle -> openShelfItem(item, shelfTitle) },
-                            onRetry = ::loadHome,
-                            refreshing = false,
-                            onRefresh = ::loadHome,
-                            pullState = rememberPullToRefreshState(),
-                            contentPadding = sharedPagePadding,
-                            title = null,
-                            signedIn = yandexSignedIn,
-                            onSignIn = { overlays.yandexToken = true },
-                            onItemLongPress = { item -> if (item.videoId != null) openMenu(item.toSong()) },
-                            onLoadMore = ::loadMoreHome,
-                            loadingMore = homeLoadingMore,
-                            recentlyPlayedLoading = homeRecentsLoading,
-                            leadHero = false,
-                        )
+                        destination == DesktopDestination.LISTEN_NOW -> Column(Modifier.fillMaxSize()) {
+                            val waveItems = (homeState as? UiState.Success)?.data
+                                ?.firstOrNull { it.title == "Моя волна" }?.items.orEmpty()
+                            DesktopMyWaveHero(
+                                signedIn = yandexSignedIn,
+                                loading = homeState is UiState.Loading,
+                                onPlay = {
+                                    waveItems.firstOrNull()?.let { startRadio(it.toSong()) }
+                                },
+                                onSignIn = { overlays.yandexToken = true },
+                            )
+                            Box(Modifier.weight(1f)) {
+                                HomeScreen(
+                                    state = homeState,
+                                    listState = homeListState,
+                                    onItemClick = { item, shelfTitle ->
+                                        if (shelfTitle == "Моя волна" && item.videoId != null) {
+                                            startRadio(item.toSong())
+                                        } else {
+                                            openShelfItem(item, shelfTitle)
+                                        }
+                                    },
+                                    onRetry = ::loadHome,
+                                    refreshing = false,
+                                    onRefresh = ::loadHome,
+                                    pullState = rememberPullToRefreshState(),
+                                    contentPadding = sharedPagePadding,
+                                    title = null,
+                                    signedIn = yandexSignedIn,
+                                    onSignIn = { overlays.yandexToken = true },
+                                    onItemLongPress = { item -> if (item.videoId != null) openMenu(item.toSong()) },
+                                    onLoadMore = ::loadMoreHome,
+                                    loadingMore = homeLoadingMore,
+                                    recentlyPlayedLoading = homeRecentsLoading,
+                                    leadHero = false,
+                                )
+                            }
+                        }
                         destination == DesktopDestination.EXPLORE && selectedMoodGenre != null -> Column(Modifier.fillMaxSize()) {
                             MoodGenrePlaylistsScreen(
                                 title = selectedMoodGenre!!.title,
@@ -6986,6 +7006,75 @@ private fun TrackAnalysisState.label(): String = when (this) {
     TrackAnalysisState.ANALYSING -> "analysing…"
     TrackAnalysisState.WAITING -> "waiting"
     TrackAnalysisState.FAILED -> "failed"
+}
+
+@Composable
+private fun DesktopMyWaveHero(
+    signedIn: Boolean,
+    loading: Boolean,
+    onPlay: () -> Unit,
+    onSignIn: () -> Unit,
+) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = DesktopPageGutter, end = DesktopPageGutter, top = 18.dp, bottom = 10.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(0xFF44216E), Color(0xFF1E3768), Color(0xFF17212F)),
+                ),
+            )
+            .padding(horizontal = 26.dp, vertical = 22.dp),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "МОЯ ВОЛНА",
+                color = Color.White.copy(alpha = 0.72f),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.8.sp,
+            )
+            Text(
+                text = "Музыка, которая чувствует твой ритм",
+                color = Color.White,
+                fontSize = 25.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = if (signedIn) "Персональная волна Яндекс Музыки — на основе твоих прослушиваний."
+                    else "Подключи Яндекс Музыку, чтобы запустить персональную волну.",
+                color = Color.White.copy(alpha = 0.78f),
+                fontSize = 13.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Button(
+                onClick = if (signedIn) onPlay else onSignIn,
+                enabled = !loading,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color.White,
+                    contentColor = Color(0xFF171717),
+                    disabledContainerColor = Color.White.copy(alpha = 0.65f),
+                ),
+                shape = RoundedCornerShape(50),
+            ) {
+                Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    if (!signedIn) "Подключить Яндекс Музыку"
+                    else if (loading) "Загружаем волну…"
+                    else "Слушать Мою волну",
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
 }
 
 @Composable
