@@ -342,6 +342,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             emptySet()
         }
+        val yandexTrack = SourceRegistry.parseTrackKey(videoId)
+            ?.takeIf { (configId, _) -> SourceRegistry.config(configId)?.kind == SourceKind.YANDEX }
+        val yandexSourceAvailable = yandexTrack?.let { (configId, _) ->
+            SourceRegistry.active().any { it.configId == configId }
+        } == true
+        val yandexLyricsEnabled = AppSettings.syncedLyrics.value && yandexSourceAvailable
         val key = videoId to sources
         if (lyricsFor == key) return
         // The duration lands a beat after the track, and a database match needs
@@ -365,10 +371,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _lyrics.value = null
         _lyricsSource.value = null
         lyricsJob?.cancel()
-        if (sources.isEmpty()) {
-            // Switched off, or every source unticked. Nothing to look up, and
-            // nothing to say about it — the player drops the lyric strip
-            // rather than reporting a track with no lyrics.
+        if (sources.isEmpty() && !yandexLyricsEnabled) {
+            // Switched off, or every source unticked. A configured Yandex
+            // catalogue is the one exception: its own authenticated lyrics
+            // travel with the selected recording and do not use third-party providers.
             _lyricsChecked.value = true
             return
         }
@@ -393,8 +399,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 lyricsFor = null
                 return@launch
             }
-            val found = LyricsRepository.lyrics(
-                videoId, title, artist, durationMs, album, sources,
+            var yandexResult: LyricsRepository.Result? = null
+            if (yandexLyricsEnabled && yandexTrack != null) {
+                val (configId, trackId) = yandexTrack
+                providerStarted(generation, LyricsSource.YANDEX_MUSIC)
+                val lines = (SourceRegistry.instance(configId) as? YandexMusicSource)
+                    ?.lyrics(trackId)
+                    ?.getOrNull()
+                    ?.takeIf { it.isNotEmpty() }
+                yandexResult = lines?.let {
+                    LyricsRepository.Result(LyricsSource.YANDEX_MUSIC, it)
+                }
+                providerFinished(generation, LyricsSource.YANDEX_MUSIC, yandexResult)
+            }
+
+            // A Yandex source-backed id is not a YouTube video id. Avoid asking
+            // video-caption providers to fetch using the internal source key.
+            val fallbackSources = if (yandexTrack != null) {
+                sources - setOf(
+                    LyricsSource.YOUTUBE_TRANSCRIPT,
+                    LyricsSource.YOUTUBE_MUSIC,
+                    LyricsSource.SIMP_MUSIC,
+                    LyricsSource.YANDEX_MUSIC,
+                )
+            } else {
+                sources
+            }
+            val found = if (fallbackSources.isEmpty()) null else LyricsRepository.lyrics(
+                videoId, title, artist, durationMs, album, fallbackSources,
                 AppSettings.lyricsSourceOrder.value, AppSettings.prioritizeSyllableSync.value,
                 onSourceStarted = { source -> providerStarted(generation, source) },
                 onSourceResult = { source, result ->
@@ -402,7 +434,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 },
                 onSourceCancelled = { source -> providerCancelled(generation, source) },
             )
-            val selected = selectedLyricsSource?.let(lyricsProviderResults::get) ?: found
+            val selected = selectedLyricsSource?.let(lyricsProviderResults::get)
+                ?: if (AppSettings.prioritizeSyllableSync.value) found ?: yandexResult else yandexResult ?: found
             _lyrics.value = selected?.lines
             _lyricsSource.value = selected?.source
             _lyricsChecked.value = true
