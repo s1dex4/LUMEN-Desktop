@@ -107,6 +107,7 @@ class GeniusTest {
         assertEquals("Line 3", lines[5].text)
     }
 
+    @org.junit.Ignore("Network integration test: Genius availability and catalogue results are not deterministic in CI")
     @Test
     fun `live genius search and scraping test with noisy titles`() = kotlinx.coroutines.runBlocking {
         println("--- TEST 1: Queen - Bohemian Rhapsody (Official Video) ---")

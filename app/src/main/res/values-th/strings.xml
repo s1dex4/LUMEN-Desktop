@@ -1271,4 +1271,8 @@
     <string name="spotify_library_subtitle">เพลย์ลิสต์ Spotify ของคุณ</string>
     <string name="spotify_sign_in">ลงชื่อเข้าใช้ด้วย Spotify</string>
     <string name="spotify_track_unavailable">หาเพลงนั้นบน YouTube Music ไม่พบ</string>
+    <string name="chinese_simplified">ภาษาจีนตัวย่อ</string>
+    <string name="chinese_traditional">ภาษาจีนตัวเต็ม</string>
+    <string name="smooth_mode">โหมดเล่นต่อเนื่อง</string>
+    <string name="smooth_mode_subtitle">ลดช่วงสะดุดระหว่างเพลงด้วยการเปลี่ยนผ่านที่ราบรื่น</string>
 </resources>

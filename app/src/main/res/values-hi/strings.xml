@@ -1288,4 +1288,8 @@
     <string name="spotify_library_subtitle">आपकी Spotify प्लेलिस्ट</string>
     <string name="spotify_sign_in">Spotify से साइन इन करें</string>
     <string name="spotify_track_unavailable">वह गाना YouTube Music पर नहीं मिला</string>
+    <string name="chinese_simplified">सरलीकृत चीनी</string>
+    <string name="chinese_traditional">पारंपरिक चीनी</string>
+    <string name="smooth_mode">स्मूथ मोड</string>
+    <string name="smooth_mode_subtitle">सहज ट्रांज़िशन के साथ गानों के बीच रुकावट कम करता है।</string>
 </resources>

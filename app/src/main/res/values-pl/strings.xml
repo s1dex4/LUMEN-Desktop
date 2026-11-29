@@ -1328,4 +1328,8 @@
     <string name="spotify_library_subtitle">Twoje playlisty Spotify</string>
     <string name="spotify_sign_in">Zaloguj się przez Spotify</string>
     <string name="spotify_track_unavailable">Nie znaleziono tego utworu w YouTube Music</string>
+    <string name="chinese_simplified">Chiński uproszczony</string>
+    <string name="chinese_traditional">Chiński tradycyjny</string>
+    <string name="smooth_mode">Tryb płynny</string>
+    <string name="smooth_mode_subtitle">Ogranicza przerwy między utworami dzięki płynnym przejściom.</string>
 </resources>

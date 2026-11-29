@@ -56,8 +56,15 @@ class LocaleStringsTest(private val tag: String) {
 
     @Test
     fun strings_containsAllBaseKeys() {
-        val localeFile = File(resDir, "values-$tag/strings.xml")
-        assertTrue("values-$tag/strings.xml must exist", localeFile.exists())
+        // Android resource directory qualifiers use values-zh and values-zh-rTW,
+        // while the app language picker exposes BCP-47 tags.
+        val resourceQualifier = when (tag) {
+            "zh-CN" -> "zh"
+            "zh-TW" -> "zh-rTW"
+            else -> tag
+        }
+        val localeFile = File(resDir, "values-$resourceQualifier/strings.xml")
+        assertTrue("values-$resourceQualifier/strings.xml must exist", localeFile.exists())
 
         val missingKeys = baseKeys - translatableKeys(parse(localeFile))
         assertTrue(

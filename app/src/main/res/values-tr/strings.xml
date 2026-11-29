@@ -1245,4 +1245,8 @@
     <string name="spotify_library_subtitle">Spotify çalma listeleriniz</string>
     <string name="spotify_sign_in">Spotify ile oturum aç</string>
     <string name="spotify_track_unavailable">O şarkı YouTube Music’de bulunamadı</string>
+    <string name="chinese_simplified">Basitleştirilmiş Çince</string>
+    <string name="chinese_traditional">Geleneksel Çince</string>
+    <string name="smooth_mode">Akıcı mod</string>
+    <string name="smooth_mode_subtitle">Yumuşak geçişlerle şarkılar arasındaki kesintileri azaltır.</string>
 </resources>

@@ -741,6 +741,8 @@ internal object YandexMusicApi {
         (this as? JsonObject)?.get(key) as? JsonObject
 
     private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
+    private fun JsonObject.array(key: String): List<JsonObject>? =
+        (this[key] as? JsonArray)?.mapNotNull { it as? JsonObject }
     private fun JsonObject.string(key: String): String? =
         this[key]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
     private fun JsonObject.int(key: String): Int? = this[key]?.jsonPrimitive?.intOrNull

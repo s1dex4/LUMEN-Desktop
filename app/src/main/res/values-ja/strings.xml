@@ -1266,4 +1266,8 @@
     <string name="spotify_library_subtitle">あなたの Spotify プレイリスト</string>
     <string name="spotify_sign_in">Spotify でサインイン</string>
     <string name="spotify_track_unavailable">その曲は YouTube Music で見つかりません</string>
+    <string name="chinese_simplified">簡体字中国語</string>
+    <string name="chinese_traditional">繁体字中国語</string>
+    <string name="smooth_mode">スムーズモード</string>
+    <string name="smooth_mode_subtitle">滑らかな切り替えで曲間の途切れを減らします。</string>
 </resources>

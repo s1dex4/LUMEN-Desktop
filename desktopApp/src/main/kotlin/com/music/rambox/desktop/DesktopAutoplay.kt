@@ -1,8 +1,6 @@
 package com.music.rambox.desktop
 
 import com.music.rambox.data.model.QueueTier
-import com.music.rambox.data.model.SearchFilter
-import com.music.rambox.data.model.SearchResult
 import com.music.rambox.data.model.Song
 import com.music.rambox.playback.QueueBuilder
 
@@ -39,22 +37,12 @@ internal object DesktopAutoplay {
         currentIndex >= 0 &&
         currentIndex == itemCount - 1
 
-    /** The YouTube id to seed a station on. */
-    suspend fun youtubeSeedFor(song: Song): String? {
-        if (DesktopMusicSources.hasYouTubeOriginal(song)) return song.videoId
-        val query = DesktopTrackMatcher.queries(song).firstOrNull() ?: return null
-        // YouTube specifically, not the configured sources.
-        return DesktopSearchClient.search(query, SearchFilter.SONGS)
-            .getOrNull()
-            ?.mapNotNull { result ->
-                when (result) {
-                    is SearchResult.Track -> result.song
-                    is SearchResult.TopTrack -> result.song
-                    is SearchResult.Browse -> null
-                }
-            }
-            ?.let { DesktopTrackMatcher.best(it, song) }
-            ?.videoId
+    /** Resolve the Яндекс Music track id used to seed a personal wave. */
+    suspend fun yandexSeedFor(song: Song): String? {
+        val match = DesktopSourceRegistry.yandexIdentity(song) ?: return null
+        return match.videoId.takeIf { id ->
+            id.startsWith("ym:") && id.removePrefix("ym:").substringBefore(':').matches(Regex("\\d+"))
+        }
     }
 
     /** One batch of station tracks to append after [existing]. */
@@ -63,13 +51,13 @@ internal object DesktopAutoplay {
         seedSong: Song,
         limit: Int = MAX_QUEUED_AUTOPLAY,
     ): Result<List<Song>> {
-        val seed = youtubeSeedFor(seedSong)
+        val seed = yandexSeedFor(seedSong)
         if (seed == null) {
-            DesktopTrackLog.log("autoplay: no YouTube match to seed a station on for '${seedSong.title}'")
+            DesktopTrackLog.log("autoplay: no Яндекс Music match to seed a wave for '${seedSong.title}'")
             return Result.success(emptyList())
         }
         val related = DesktopSearchClient.radio(seed).getOrElse { return Result.failure(it) }
-        DesktopTrackLog.log("autoplay: station for '${seedSong.title}' offered ${related.size} tracks")
+        DesktopTrackLog.log("autoplay: Яндекс wave for '${seedSong.title}' offered ${related.size} tracks")
         val extra = QueueBuilder.extend(existing, related, limit)
         if (extra.isEmpty()) return Result.success(emptyList())
         return Result.success(extra.map { it.copy(queueTier = QueueTier.AUTOPLAY, radioName = seedSong.radioName) })
