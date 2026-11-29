@@ -51,10 +51,10 @@ internal enum class DesktopSourceKind(
         supportsLossless = false,
         rank = 2,
     ),
-    YOUTUBE(
-        label = "YouTube Music",
-        detail = "Lossy · Full catalogue · Radio",
-        labels = listOf("Lossy", "Full catalogue", "Radio"),
+    YANDEX(
+        label = "Яндекс Музыка",
+        detail = "Каталог · Медиатека · Моя волна",
+        labels = listOf("Streaming", "My Wave", "Lyrics"),
         needsServer = false,
         supportsLossless = false,
         rank = 3,
@@ -63,15 +63,15 @@ internal enum class DesktopSourceKind(
 
 /** The stream ceiling in force, as the rungs the settings sheet offers. */
 internal enum class DesktopAudioQuality(
-    /** Ceiling for the YouTube ladder. */
+    /** Requested quality ceiling for the primary Yandex source. */
     val maxKbps: Int,
     val label: String,
     val detail: String,
 ) {
     LOW(64, "Low", "~64 kbps · smallest download"),
-    MEDIUM(Int.MAX_VALUE, "Medium", "Best available · ~171 kbps Opus"),
-    HIGH(Int.MAX_VALUE, "High", "JioSaavn up to 320kbps, YouTube fallback"),
-    LOSSLESS(Int.MAX_VALUE, "Lossless", "Your addons + JioSaavn, bit-exact where available"),
+    MEDIUM(Int.MAX_VALUE, "Medium", "Balanced streaming quality"),
+    HIGH(Int.MAX_VALUE, "High", "Highest available Yandex rendition"),
+    LOSSLESS(Int.MAX_VALUE, "Lossless", "Lossless from compatible add-on sources"),
     ;
 
     /** Whether a stream started under this ceiling may be served by [kind]. */
@@ -80,7 +80,7 @@ internal enum class DesktopAudioQuality(
         // No lossless answer is wanted here, and a source that can serve one is the slow half of
         // the list.
         HIGH -> !kind.supportsLossless
-        MEDIUM, LOW -> kind == DesktopSourceKind.YOUTUBE
+        MEDIUM, LOW -> kind == DesktopSourceKind.YANDEX
     }
 
     companion object {
