@@ -89,8 +89,8 @@ object DesktopSearchClient {
     /** Local play history is kept even when the account is signed out. */
     suspend fun history(): Result<List<Song>> = runCatching { DesktopPersistence().history() }
 
-    suspend fun radio(@Suppress("UNUSED_PARAMETER") videoId: String): Result<List<Song>> =
-        YandexMusicClient.myWave().map { it.songs }
+    suspend fun radio(videoId: String): Result<List<Song>> =
+        YandexMusicClient.myWave(lastTrackId = videoId).map { it.songs }
 
     suspend fun trackLinks(videoId: String): Result<Song> =
         YandexMusicClient.tracks(listOf(videoId)).map { tracks ->
