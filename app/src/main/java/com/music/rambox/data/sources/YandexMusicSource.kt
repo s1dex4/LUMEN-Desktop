@@ -9,6 +9,7 @@ import com.music.rambox.data.model.BrowseType
 import com.music.rambox.data.model.HomeFeed
 import com.music.rambox.data.model.HomeShelf
 import com.music.rambox.data.model.LibraryPage
+import com.music.rambox.data.model.PlaylistPrivacy
 import com.music.rambox.data.model.ShelfItem
 import com.music.rambox.data.model.UserPlaylist
 import com.music.rambox.data.model.SearchFilter
@@ -293,8 +294,9 @@ private object YandexMusicApi {
             method = HttpMethod.Post,
             body = "{}",
         )
-        response.obj("result")?.string("kind")
+        val kind = response.obj("result")?.string("kind")
             ?: error("Яндекс не вернул идентификатор нового плейлиста.")
+        "ym:playlist:$uid:$kind"
     }
 
     suspend fun renamePlaylist(token: String, playlistId: String, title: String): Result<Unit> = capture {
