@@ -35,6 +35,7 @@ import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.Base64
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -58,7 +59,9 @@ internal object YandexMusicClient {
     private val persistence get() = DesktopPersistence()
     private val json = Json { ignoreUnknownKeys = true }
     private val waveBatchByTrack = ConcurrentHashMap<String, String>()
-    private val waveStartedBatches = ConcurrentHashMap.newKeySet<String>()
+    private val waveSessionByTrack = ConcurrentHashMap<String, String>()
+    private val waveStartedSessions = ConcurrentHashMap.newKeySet<String>()
+    private val waveSessions = ConcurrentHashMap<String, WaveSessionContext>()
     private val http = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(15))
         .followRedirects(HttpClient.Redirect.NORMAL)
@@ -69,6 +72,13 @@ internal object YandexMusicClient {
     data class WaveBatch(
         val songs: List<Song>,
         val batchId: String?,
+        val sessionId: String? = null,
+    )
+
+    private data class WaveSessionContext(
+        val id: String,
+        @Volatile var batchId: String?,
+        val returnedTrackIds: CopyOnWriteArrayList<String> = CopyOnWriteArrayList(),
     )
 
     fun isConnected(): Boolean = tokenOrNull() != null
@@ -490,27 +500,60 @@ internal object YandexMusicClient {
             ?: error("Для этой песни Яндекс не вернул текст.")
     }
 
-    /** First personalized My Wave batch or the next batch after [lastTrackId]. */
+    /** Creates a personalized My Wave session or fetches its next batch. */
     suspend fun myWave(lastTrackId: String? = null): Result<WaveBatch> = runCatching {
         val token = tokenOrNull() ?: error("Подключи аккаунт Яндекс Музыки для Моей волны.")
-        val query = buildString {
-            append("?settings2=true")
-            lastTrackId?.takeIf(String::isNotBlank)?.let { append("&queue=${encode(trackIdFromValue(it))}") }
+        val existing = lastTrackId?.let(waveSessionByTrack::get)?.let(waveSessions::get)
+        val context = existing ?: createWaveSession(token)
+        val result = if (existing == null) {
+            createWaveBatch(token, context, initial = true)
+        } else {
+            createWaveBatch(token, context, initial = false)
         }
-        val response = apiJson(token, "/rotor/station/user:onyourwave/tracks$query")
-            .objectOrEmpty()["result"].objectOrEmpty()
-        val entries = response["sequence"].arrayOrEmpty()
-        val batchId = response.string("batchId")
-        val songs = entries.mapNotNull { item ->
-            val track = item.objectOrEmpty()["track"] ?: item
-            song(track)?.also { resolved ->
-                if (!batchId.isNullOrBlank()) waveBatchByTrack[resolved.videoId] = batchId
-            }
-        }
-        WaveBatch(songs, batchId)
+        result
     }
 
-    /** Sends one feedback event to the personalized My Wave station. */
+    private suspend fun createWaveSession(token: String): WaveSessionContext {
+        val body = """{"seeds":["user:onyourwave"],"includeTracksInResponse":true}"""
+        val result = apiJson(token, "/rotor/session/new", body).objectOrEmpty()["result"].objectOrEmpty()
+        val sessionId = result.string("radioSessionId")?.takeIf(String::isNotBlank)
+            ?: error("Яндекс не вернул ID сессии Моей волны.")
+        val context = WaveSessionContext(sessionId, result.string("batchId"))
+        waveSessions[sessionId] = context
+        return context
+    }
+
+    private suspend fun createWaveBatch(
+        token: String,
+        context: WaveSessionContext,
+        initial: Boolean,
+    ): WaveBatch {
+        val response = if (initial) {
+            // The new-session endpoint already returned the first sequence; fetch it once below.
+            apiJson(token, "/rotor/session/${encode(context.id)}/tracks", """{"queue":[]}""")
+                .objectOrEmpty()["result"].objectOrEmpty()
+        } else {
+            val queue = context.returnedTrackIds.joinToString(",") { "\"${jsonEscape(it)}\"" }
+            apiJson(token, "/rotor/session/${encode(context.id)}/tracks", """{"queue":[$queue]}""")
+                .objectOrEmpty()["result"].objectOrEmpty()
+        }
+        val batchId = response.string("batchId") ?: context.batchId
+        context.batchId = batchId
+        val entries = response["sequence"].arrayOrEmpty()
+        val songs = entries.mapNotNull { item ->
+            val track = item.objectOrEmpty()["track"] ?: item
+            song(track)?.copy(radioName = "Моя волна")?.also { resolved ->
+                val trackRef = feedbackTrackId(resolved)
+                if (trackRef !in context.returnedTrackIds) context.returnedTrackIds.add(trackRef)
+                waveSessionByTrack[resolved.videoId] = context.id
+                waveBatchByTrack[resolved.videoId] = batchId.orEmpty()
+            }
+        }
+        if (songs.isEmpty()) error("Яндекс не вернул треки для Моей волны.")
+        WaveBatch(songs, batchId, context.id)
+    }
+
+    /** Sends radio-session feedback so recommendations learn from listening behaviour. */
     suspend fun waveFeedback(
         type: String,
         song: Song? = null,
@@ -522,49 +565,45 @@ internal object YandexMusicClient {
             "Неизвестный тип события радиостанции."
         }
         val token = tokenOrNull() ?: error("Подключи аккаунт Яндекс Музыки.")
-        if (type != "radioStarted" && song == null) {
-            error("Для события $type нужен трек.")
+        if (type != "radioStarted" && song == null) error("Для события $type нужен трек.")
+        val sessionId = song?.videoId?.let(waveSessionByTrack::get)
+            ?: error("Не найдена активная сессия Моей волны для этого трека.")
+        val context = waveSessions[sessionId] ?: error("Сессия Моей волны уже завершена.")
+        val effectiveBatch = batchId?.takeIf(String::isNotBlank)
+            ?: song?.videoId?.let(waveBatchByTrack::get)?.takeIf(String::isNotBlank)
+            ?: context.batchId
+        if (type == "trackStarted" && waveStartedSessions.add(sessionId)) {
+            runCatching { postWaveFeedback(token, sessionId, "radioStarted", null, effectiveBatch, null, from ?: "desktop-lumen") }
+                .onFailure { waveStartedSessions.remove(sessionId) }
         }
-        val trackKey = song?.videoId
-        val effectiveBatch = batchId ?: trackKey?.let(waveBatchByTrack::get)
-        val query = effectiveBatch?.takeIf(String::isNotBlank)
-            ?.let { "?batch-id=${encode(it)}" }
-            .orEmpty()
-        if (type == "trackStarted" && !effectiveBatch.isNullOrBlank() && waveStartedBatches.add(effectiveBatch)) {
-            runCatching { postWaveFeedback(token, "radioStarted", null, effectiveBatch, null, from ?: "desktop-lumen") }
-                .onFailure { waveStartedBatches.remove(effectiveBatch) }
-        }
-        postWaveFeedback(token, type, song, effectiveBatch, totalPlayedSeconds, from)
+        postWaveFeedback(token, sessionId, type, song, effectiveBatch, totalPlayedSeconds, from)
+        if (type == "radioStarted") waveStartedSessions.add(sessionId)
         Unit
     }
 
     private suspend fun postWaveFeedback(
         token: String,
+        sessionId: String,
         type: String,
         song: Song?,
         batchId: String?,
         totalPlayedSeconds: Int?,
         from: String?,
     ) {
-        val query = batchId?.takeIf(String::isNotBlank)
-            ?.let { "?batch-id=${encode(it)}" }
-            .orEmpty()
-        val body = buildString {
-            append("{")
-            append("\"type\":\"${jsonEscape(type)}\",")
+        val event = buildString {
+            append("{\"type\":\"${jsonEscape(type)}\",")
             append("\"timestamp\":\"${Instant.now()}\",")
-            song?.let {
-                append(",\"trackId\":\"${jsonEscape(feedbackTrackId(it))}\"")
-            }
-            from?.takeIf(String::isNotBlank)?.let {
-                append(",\"from\":\"${jsonEscape(it)}\"")
-            }
-            totalPlayedSeconds?.takeIf { it > 0 }?.let {
-                append(",\"totalPlayedSeconds\":$it")
-            }
+            song?.let { append("\"trackId\":\"${jsonEscape(feedbackTrackId(it))}\",") }
+            totalPlayedSeconds?.takeIf { it > 0 }?.let { append("\"totalPlayedSeconds\":$it,") }
+            append("\"_end\":true}")
+        }.replace(",\"_end\":true", "")
+        val body = buildString {
+            append("{\"event\":$event")
+            batchId?.takeIf(String::isNotBlank)?.let { append(",\"batchId\":\"${jsonEscape(it)}\"") }
+            from?.takeIf(String::isNotBlank)?.let { append(",\"from\":\"${jsonEscape(it)}\"") }
             append("}")
         }
-        apiText(token, "/rotor/station/user:onyourwave/feedback$query", body)
+        apiText(token, "/rotor/session/${encode(sessionId)}/feedback", body)
     }
 
     /** Feedback IDs retain the album suffix when Yandex supplied one. */
