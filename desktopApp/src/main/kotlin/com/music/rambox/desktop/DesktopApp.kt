@@ -1118,7 +1118,7 @@ fun RamBoxDesktopApp() {
 
     /** Copies the track's YouTube Music link. */
     fun shareSong(song: Song) {
-        DesktopExternalLinks.copy("https://music.youtube.com/watch?v=${song.videoId}")
+        DesktopExternalLinks.copy("https://music.yandex.ru/track/" + song.videoId.removePrefix("yandex:").substringBefore(":"))
         DesktopTrackLog.log("copied a link to '${song.title}'")
     }
 
@@ -1128,10 +1128,10 @@ fun RamBoxDesktopApp() {
      * only: an artist's is a channel link, not a release.
      */
     fun shareCollection(collection: DesktopCollection) {
-        val id = collection.browseId
+        val id = collection.browseId.removePrefix("yandex:").substringAfter(':')
         val url = when (collection.type) {
-            BrowseType.PLAYLIST -> "https://music.youtube.com/playlist?list=${id.removePrefix("VL")}"
-            BrowseType.ALBUM -> "https://music.youtube.com/browse/$id"
+            BrowseType.PLAYLIST -> "https://music.yandex.ru/playlists/$id"
+            BrowseType.ALBUM -> "https://music.yandex.ru/album/$id"
             else -> return
         }
         DesktopExternalLinks.copy(url)
@@ -3245,19 +3245,8 @@ fun RamBoxDesktopApp() {
                                     liked = current.videoId in likedIds,
                                     actions = playerSongActions(current),
                                     onToggleLike = { toggleLike(current) },
-                                    onRevertToOriginal = {
-                                        DesktopOriginalVersion.pin(current.videoId)
-                                        playbackEngine.reloadCurrent()
-                                    }.takeIf {
-                                        playback.streamSourceId != null &&
-                                            playback.streamSourceId != "youtube" &&
-                                            DesktopMusicSources.hasYouTubeOriginal(current) &&
-                                            !DesktopOriginalVersion.isPinned(current.videoId)
-                                    },
-                                    onUpgradeQuality = {
-                                        DesktopOriginalVersion.clear(current.videoId)
-                                        playbackEngine.reloadCurrent(forceSourceRefresh = true)
-                                    }.takeIf { DesktopOriginalVersion.isPinned(current.videoId) },
+                                    onRevertToOriginal = null,
+                                    onUpgradeQuality = null,
                                     onDismiss = { playerMenuOpen = false },
                                 )
                             }
