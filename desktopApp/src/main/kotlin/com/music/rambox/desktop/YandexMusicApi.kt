@@ -592,6 +592,26 @@ internal object YandexMusicApi {
 
     suspend fun radio(seedTrackId: String): Result<List<Song>> = myWave(seedTrackId)
 
+    /**
+     * Save real Yandex rotor preferences for the user's My Wave station.
+     * The backend currently accepts these values through the JSON settings3 endpoint.
+     */
+    suspend fun setMyWaveSettings(
+        moodEnergy: String,
+        diversity: String,
+        language: String,
+    ): Result<Unit> = runCatching {
+        require(moodEnergy in setOf("all", "fun", "active", "calm", "sad"))
+        require(diversity in setOf("default", "favorite", "popular", "discover"))
+        require(language in setOf("any", "russian", "not-russian"))
+        val token = activeToken()
+        val payload = "{\"moodEnergy\":${quoted(moodEnergy)}," +
+            "\"diversity\":${quoted(diversity)}," +
+            "\"language\":${quoted(language)}," +
+            "\"type\":\"rotor\"}"
+        request(token, "/rotor/station/user:onyourwave/settings3", "POST", payload)
+    }.map { Unit }
+
     suspend fun sendRadioFeedback(event: String, song: Song? = null, totalPlayedSeconds: Int? = null) {
         val allowed = setOf("radioStarted", "trackStarted", "trackFinished", "skip")
         if (event !in allowed) return
