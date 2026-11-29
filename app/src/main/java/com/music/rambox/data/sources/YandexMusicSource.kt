@@ -148,7 +148,7 @@ private object YandexMusicApi {
         require(token.length >= 20) { "Сначала подключите Яндекс Музыку в настройках источников." }
         val term = query.trim().take(MAX_QUERY_LENGTH)
         if (term.length < 2) return@capture emptyList()
-        val result = request(token, "/search?text=${enc(term)}&type=all&page=0").obj("result")
+        val result = apiRequest(token, "/search?text=${enc(term)}&type=all&page=0").obj("result")
             ?: return@capture emptyList()
 
         val tracks = result.obj("tracks")?.array("results").orEmpty()
@@ -215,7 +215,7 @@ private object YandexMusicApi {
 
         when (kind) {
             "album" -> {
-                result = request(token, "/albums/$id/with-tracks").obj("result") ?: JsonObject(emptyMap())
+                result = apiRequest(token, "/albums/$id/with-tracks").obj("result") ?: JsonObject(emptyMap())
                 rawTracks = (result["volumes"] as? JsonArray).orEmpty()
                     .flatMap { (it as? JsonArray).orEmpty() }
                     .mapNotNull { node ->
@@ -225,7 +225,7 @@ private object YandexMusicApi {
                 type = BrowseType.ALBUM
             }
             "artist" -> {
-                result = request(token, "/artists/$id/tracks?page=0&pageSize=50").obj("result")
+                result = apiRequest(token, "/artists/$id/tracks?page=0&pageSize=50").obj("result")
                     ?: JsonObject(emptyMap())
                 rawTracks = result.array("tracks").orEmpty()
                 type = BrowseType.ARTIST
@@ -233,7 +233,7 @@ private object YandexMusicApi {
             "playlist" -> {
                 require(parts.size == 4) { "Неверная ссылка на плейлист Яндекс Музыки." }
                 val uid = parts[2]
-                result = request(token, "/users/$uid/playlists/$id").obj("result") ?: JsonObject(emptyMap())
+                result = apiRequest(token, "/users/$uid/playlists/$id").obj("result") ?: JsonObject(emptyMap())
                 rawTracks = result.array("tracks").orEmpty().mapNotNull { it.obj("track") ?: it }
                 type = BrowseType.PLAYLIST
             }
@@ -264,7 +264,7 @@ private object YandexMusicApi {
     suspend fun stream(token: String, rawTrackId: String, request: StreamRequest): SourceStream? {
         require(token.length >= 20) { "Сначала подключите Яндекс Музыку в настройках источников." }
         val id = trackId(rawTrackId)
-        val root = request(token, "/tracks/$id/download-info?can_use_streaming=true")
+        val root = apiRequest(token, "/tracks/$id/download-info?can_use_streaming=true")
         val variants = root.array("result").orEmpty()
         val available = variants.filter { it.string("downloadInfoUrl")?.isNotBlank() == true }
         val maxKbps = when (request) {
