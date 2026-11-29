@@ -206,9 +206,9 @@ internal object YandexMusicClient {
     ): Result<DesktopCollection> = runCatching {
         val token = tokenOrNull() ?: error("Подключи аккаунт Яндекс Музыки.")
         val parts = browseId.removePrefix("yandex:").split(':', limit = 2)
-        require(parts.size == 2) { "Неизвестный адрес страницы Яндекс Музыки." }
-        val kind = parts[0]
-        val id = parts[1]
+        val kind = parts.firstOrNull().orEmpty()
+        val id = parts.getOrNull(1).orEmpty()
+        require(kind == "wave" || id.isNotBlank()) { "Неизвестный адрес страницы Яндекс Музыки." }
         when (kind) {
             "wave" -> {
                 val batch = myWave().getOrThrow()
