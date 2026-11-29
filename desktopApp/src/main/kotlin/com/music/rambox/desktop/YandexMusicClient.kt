@@ -58,6 +58,7 @@ internal object YandexMusicClient {
     private val persistence get() = DesktopPersistence()
     private val json = Json { ignoreUnknownKeys = true }
     private val waveBatchByTrack = ConcurrentHashMap<String, String>()
+    private val waveStartedBatches = ConcurrentHashMap.newKeySet<String>()
     private val http = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(15))
         .followRedirects(HttpClient.Redirect.NORMAL)
@@ -529,6 +530,25 @@ internal object YandexMusicClient {
         val query = effectiveBatch?.takeIf(String::isNotBlank)
             ?.let { "?batch-id=${encode(it)}" }
             .orEmpty()
+        if (type == "trackStarted" && !effectiveBatch.isNullOrBlank() && waveStartedBatches.add(effectiveBatch)) {
+            runCatching { postWaveFeedback(token, "radioStarted", null, effectiveBatch, null, from ?: "desktop-lumen") }
+                .onFailure { waveStartedBatches.remove(effectiveBatch) }
+        }
+        postWaveFeedback(token, type, song, effectiveBatch, totalPlayedSeconds, from)
+        Unit
+    }
+
+    private suspend fun postWaveFeedback(
+        token: String,
+        type: String,
+        song: Song?,
+        batchId: String?,
+        totalPlayedSeconds: Int?,
+        from: String?,
+    ) {
+        val query = batchId?.takeIf(String::isNotBlank)
+            ?.let { "?batch-id=${encode(it)}" }
+            .orEmpty()
         val body = buildString {
             append("{")
             append("\"type\":\"${jsonEscape(type)}\",")
@@ -545,7 +565,6 @@ internal object YandexMusicClient {
             append("}")
         }
         apiText(token, "/rotor/station/user:onyourwave/feedback$query", body)
-        Unit
     }
 
     /** Feedback IDs retain the album suffix when Yandex supplied one. */
