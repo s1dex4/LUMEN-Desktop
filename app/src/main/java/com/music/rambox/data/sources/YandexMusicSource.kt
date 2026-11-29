@@ -370,14 +370,23 @@ private object YandexMusicApi {
         if (event !in setOf("radioStarted", "trackStarted", "trackFinished", "skip")) return
         runCatching {
             val batch = rotorBatchId?.let { "?batch-id=${enc(it)}" }.orEmpty()
-            val payload = buildString {
-                append("{\"event\":").append(JsonPrimitive(event))
-                append(",\"timestamp\":").append(JsonPrimitive(java.time.Instant.now().toString()))
-                song?.let { append(",\"trackId\":").append(JsonPrimitive(trackId(it.videoId))) }
-                totalPlayedSeconds?.let { append(",\"totalPlayedSeconds\":").append(it.coerceAtLeast(0)) }
-                append("}")
+            val rawTrackId = song?.videoId?.let { mediaId ->
+                SourceRegistry.parseTrackKey(mediaId)?.second ?: mediaId
             }
-            apiRequest(token, "/rotor/station/user:onyourwave/feedback$batch", HttpMethod.Post, payload)
+            val fields = buildMap<String, JsonElement> {
+                put("type", JsonPrimitive(event))
+                put("timestamp", JsonPrimitive(System.currentTimeMillis()))
+                rawTrackId?.let { put("trackId", JsonPrimitive(trackId(it))) }
+                totalPlayedSeconds?.let {
+                    put("totalPlayedSeconds", JsonPrimitive(it.coerceAtLeast(0)))
+                }
+            }
+            apiRequest(
+                token,
+                "/rotor/station/user:onyourwave/feedback$batch",
+                HttpMethod.Post,
+                JsonObject(fields).toString(),
+            )
         }
     }
 
