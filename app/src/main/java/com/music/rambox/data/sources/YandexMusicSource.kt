@@ -129,6 +129,7 @@ class YandexMusicSource(
                         title = item.title,
                         subtitle = item.subtitle,
                         thumbnailUrl = item.thumbnailUrl,
+                        browseIdOverride = id,
                     )
                 }
             }
@@ -136,6 +137,15 @@ class YandexMusicSource(
 
     suspend fun rate(trackId: String, liked: Boolean): Result<Unit> =
         YandexMusicApi.rate(token, trackId, liked)
+
+    suspend fun createPlaylist(title: String, privacy: PlaylistPrivacy): Result<String> =
+        YandexMusicApi.createPlaylist(token, title, privacy)
+
+    suspend fun renamePlaylist(playlistId: String, title: String): Result<Unit> =
+        YandexMusicApi.renamePlaylist(token, playlistId, title)
+
+    suspend fun deletePlaylist(playlistId: String): Result<Unit> =
+        YandexMusicApi.deletePlaylist(token, playlistId)
 
     /** Full mixed search, including artist, album and playlist cards. */
     suspend fun searchResults(query: String, filter: SearchFilter): Result<List<SearchResult>> =
@@ -267,6 +277,47 @@ private object YandexMusicApi {
             librarySongs = emptyList(),
             shelves = listOfNotNull(if (playlists.isNotEmpty()) HomeShelf("Плейлисты", playlists) else null),
         )
+    }
+
+    suspend fun createPlaylist(
+        token: String,
+        title: String,
+        privacy: PlaylistPrivacy,
+    ): Result<String> = capture {
+        require(title.isNotBlank()) { "Введите название плейлиста." }
+        val uid = account(token).uid
+        val visibility = if (privacy == PlaylistPrivacy.PUBLIC) "public" else "private"
+        val response = apiRequest(
+            token,
+            "/users/$uid/playlists/create?title=${enc(title)}&visibility=$visibility",
+            method = HttpMethod.Post,
+            body = "{}",
+        )
+        response.obj("result")?.string("kind")
+            ?: error("Яндекс не вернул идентификатор нового плейлиста.")
+    }
+
+    suspend fun renamePlaylist(token: String, playlistId: String, title: String): Result<Unit> = capture {
+        require(title.isNotBlank()) { "Введите название плейлиста." }
+        val uid = account(token).uid
+        apiRequest(
+            token,
+            "/users/$uid/playlists/${enc(playlistId)}/name?value=${enc(title)}",
+            method = HttpMethod.Post,
+            body = "{}",
+        )
+        Unit
+    }
+
+    suspend fun deletePlaylist(token: String, playlistId: String): Result<Unit> = capture {
+        val uid = account(token).uid
+        apiRequest(
+            token,
+            "/users/$uid/playlists/${enc(playlistId)}/delete",
+            method = HttpMethod.Post,
+            body = "{}",
+        )
+        Unit
     }
 
     suspend fun rate(token: String, rawTrackId: String, liked: Boolean): Result<Unit> = capture {
