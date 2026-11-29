@@ -2053,8 +2053,13 @@ fun LumenDesktopApp() {
         val browseId = item.browseId
         when {
             videoId != null -> {
-                val source = shelfTitle?.let { DesktopQueueSource(it, PlaybackSourceType.HOME) }
-                playSong(item.toSong(), source = source)
+                val song = item.toSong()
+                if (shelfTitle == "Радио по трекам") {
+                    startRadio(song)
+                } else {
+                    val source = shelfTitle?.let { DesktopQueueSource(it, PlaybackSourceType.HOME) }
+                    playSong(song, source = source)
+                }
             }
             // An artist is a page of its own, not a list of tracks with a photograph on top.
             browseTypeOf(browseId.orEmpty()) == BrowseType.ARTIST ->
