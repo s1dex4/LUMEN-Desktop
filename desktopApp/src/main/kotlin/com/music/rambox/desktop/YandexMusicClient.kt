@@ -423,17 +423,23 @@ internal object YandexMusicClient {
     }
 
     /** Resolves a playable MP3 URL through Yandex's short-lived signed manifest. */
-    suspend fun stream(song: Song): Result<DesktopStream> = runCatching {
+    suspend fun stream(song: Song, maxKbps: Int = Int.MAX_VALUE): Result<DesktopStream> = runCatching {
         val token = tokenOrNull() ?: error("Подключи аккаунт Яндекс Музыки.")
         val trackId = trackId(song)
         require(trackId.isNotBlank()) { "Не удалось определить ID трека Яндекс Музыки." }
 
         val info = apiJson(token, "/tracks/$trackId/download-info")
             .objectOrEmpty()["result"].arrayOrEmpty()
-        val selected = info
-            .filter { it.objectOrEmpty().string("codec").equals("mp3", ignoreCase = true) }
+        val mp3 = info.filter {
+            it.objectOrEmpty().string("codec").equals("mp3", ignoreCase = true)
+        }
+        val candidates = mp3.ifEmpty { info }
+        val withinCeiling = candidates.filter {
+            val bitrate = it.objectOrEmpty().int("bitrateInKbps") ?: Int.MAX_VALUE
+            maxKbps == Int.MAX_VALUE || bitrate <= maxKbps
+        }
+        val selected = (withinCeiling.ifEmpty { candidates })
             .maxByOrNull { it.objectOrEmpty().int("bitrateInKbps") ?: 0 }
-            ?: info.maxByOrNull { it.objectOrEmpty().int("bitrateInKbps") ?: 0 }
             ?: error("Яндекс не вернул доступный аудиоформат для этого трека.")
 
         val downloadInfoUrl = selected.objectOrEmpty().string("downloadInfoUrl")
