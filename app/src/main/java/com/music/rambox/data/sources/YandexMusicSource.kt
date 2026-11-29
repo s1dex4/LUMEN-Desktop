@@ -2,9 +2,15 @@ package com.music.rambox.data.sources
 
 import android.util.Base64
 import com.music.rambox.data.lyrics.LyricLine
+import com.music.rambox.data.model.Account
 import com.music.rambox.data.model.ArtistRef
 import com.music.rambox.data.model.BrowseItem
 import com.music.rambox.data.model.BrowseType
+import com.music.rambox.data.model.HomeFeed
+import com.music.rambox.data.model.HomeShelf
+import com.music.rambox.data.model.LibraryPage
+import com.music.rambox.data.model.ShelfItem
+import com.music.rambox.data.model.UserPlaylist
 import com.music.rambox.data.model.SearchFilter
 import com.music.rambox.data.model.SearchResult
 import com.music.rambox.data.model.Song
@@ -24,6 +30,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -93,6 +100,40 @@ class YandexMusicSource(
     suspend fun lyrics(trackId: String): Result<List<LyricLine>> =
         YandexMusicApi.lyrics(token, trackId)
 
+    suspend fun account(): Result<Account> = runCatching {
+        val account = YandexMusicApi.account(token)
+        Account(account.name, "Яндекс ID " + account.uid, null)
+    }
+
+    suspend fun home(): Result<HomeFeed> = YandexMusicApi.home(token, configId)
+
+    suspend fun homeRecentlyPlayed(): Result<HomeShelf?> = YandexMusicApi.history(token, configId).map { songs ->
+        if (songs.isEmpty()) null else HomeShelf(
+            title = "Недавно прослушано",
+            items = songs.take(12).map { ShelfItem(it.title, it.artist, it.thumbnailUrl, it.videoId, null) },
+        )
+    }
+
+    suspend fun library(): Result<LibraryPage> = YandexMusicApi.library(token, configId)
+
+    suspend fun userPlaylists(): Result<List<UserPlaylist>> =
+        library().map { page ->
+            page.shelves.flatMap { shelf ->
+                shelf.items.mapNotNull { item ->
+                    val id = item.browseId?.takeIf { it.startsWith("ym:playlist:") } ?: return@mapNotNull null
+                    UserPlaylist(
+                        playlistId = id.substringAfterLast(':'),
+                        title = item.title,
+                        subtitle = item.subtitle,
+                        thumbnailUrl = item.thumbnailUrl,
+                    )
+                }
+            }
+        }
+
+    suspend fun rate(trackId: String, liked: Boolean): Result<Unit> =
+        YandexMusicApi.rate(token, trackId, liked)
+
     /** Full mixed search, including artist, album and playlist cards. */
     suspend fun searchResults(query: String, filter: SearchFilter): Result<List<SearchResult>> =
         YandexMusicApi.search(token, configId, query, filter)
@@ -146,6 +187,114 @@ private object YandexMusicApi {
             ?: result.string("fullName")
             ?: "Яндекс Музыка"
         return YandexAccount(uid, name)
+    }
+
+    private var rotorBatchId: String? = null
+
+    suspend fun home(token: String, configId: String): Result<HomeFeed> = capture {
+        val songs = myWave(token, configId, null).getOrThrow().take(36)
+        HomeFeed(
+            shelves = listOf(
+                HomeShelf(
+                    title = "Моя волна",
+                    subtitle = "Персональные рекомендации Яндекс Музыки",
+                    items = songs.map { ShelfItem(it.title, it.artist, it.thumbnailUrl, it.videoId, null) },
+                ),
+            ).filter { it.items.isNotEmpty() },
+            continuation = null,
+        )
+    }
+
+    suspend fun myWave(token: String, configId: String, seedTrackId: String?): Result<List<Song>> = capture {
+        val params = buildString {
+            append("settings2=true")
+            seedTrackId?.let { append("&queue=").append(enc(trackId(it))) }
+        }
+        val root = apiRequest(token, "/rotor/station/user:onyourwave/tracks?$params")
+        val result = root.obj("result") ?: error("Яндекс не вернул данные Моей волны.")
+        rotorBatchId = result.string("batchId")
+        result.array("sequence").orEmpty().mapNotNull { item ->
+            (item.obj("track") ?: item).asTrack(configId)
+        }
+    }
+
+    suspend fun history(token: String, configId: String): Result<List<Song>> = capture {
+        val uid = account(token).uid
+        val root = apiRequest(token, "/users/$uid/history")
+        root.obj("result")?.array("tracks").orEmpty().mapNotNull { item ->
+            (item.obj("track") ?: item).asTrack(configId)
+        }
+    }
+
+    suspend fun library(token: String, configId: String): Result<LibraryPage> = capture {
+        val uid = account(token).uid
+        val likesRoot = apiRequest(token, "/users/$uid/likes/tracks")
+        val entries = likesRoot.obj("result")?.obj("library")?.array("tracks").orEmpty()
+        val ids = entries.mapNotNull { item ->
+            val idElement = item["id"]
+            val nested = idElement as? JsonObject
+            val rawId = when (idElement) {
+                is JsonObject -> idElement.string("id")
+                is JsonPrimitive -> idElement.contentOrNull
+                else -> item.string("id")
+            }
+            val albumId = nested?.string("albumId") ?: item.string("albumId")
+            if (!rawId.isNullOrBlank() && !albumId.isNullOrBlank()) "$rawId:$albumId" else rawId
+        }.filter { it.substringBefore(':').matches(Regex("\\d+")) }.distinct()
+        val liked = ids.chunked(50).flatMap { batch ->
+            val query = batch.joinToString(",") { trackId(it) }
+            apiRequest(token, "/tracks?track-ids=${enc(query)}")
+                .array("result").orEmpty().mapNotNull { it.asTrack(configId) }
+        }
+        val playlistsRoot = apiRequest(token, "/users/$uid/playlists/list")
+        val playlists = playlistsRoot.array("result").orEmpty().mapNotNull { item ->
+            val kind = item.string("kind") ?: return@mapNotNull null
+            val count = item.int("trackCount") ?: 0
+            ShelfItem(
+                title = item.string("title") ?: "Плейлист",
+                subtitle = "$count треков",
+                thumbnailUrl = item.coverUrl(),
+                videoId = null,
+                browseId = "ym:playlist:$uid:$kind",
+            )
+        }
+        LibraryPage(
+            likedSongs = liked,
+            librarySongs = emptyList(),
+            shelves = listOfNotNull(if (playlists.isNotEmpty()) HomeShelf("Плейлисты", playlists) else null),
+        )
+    }
+
+    suspend fun rate(token: String, rawTrackId: String, liked: Boolean): Result<Unit> = capture {
+        val uid = account(token).uid
+        val action = if (liked) "add" else "remove"
+        apiRequest(
+            token,
+            "/users/$uid/likes/tracks/$action?trackId=${enc(trackId(rawTrackId))}",
+            method = HttpMethod.Post,
+            body = "{}",
+        )
+        Unit
+    }
+
+    suspend fun sendRadioFeedback(
+        token: String,
+        event: String,
+        song: Song? = null,
+        totalPlayedSeconds: Int? = null,
+    ) {
+        if (event !in setOf("radioStarted", "trackStarted", "trackFinished", "skip")) return
+        runCatching {
+            val batch = rotorBatchId?.let { "?batch-id=${enc(it)}" }.orEmpty()
+            val payload = buildString {
+                append("{\"event\":").append(quoted(event))
+                append(",\"timestamp\":").append(quoted(java.time.Instant.now().toString()))
+                song?.let { append(",\"trackId\":").append(quoted(trackId(it.videoId))) }
+                totalPlayedSeconds?.let { append(",\"totalPlayedSeconds\":").append(it.coerceAtLeast(0)) }
+                append("}")
+            }
+            apiRequest(token, "/rotor/station/user:onyourwave/feedback$batch", HttpMethod.Post, payload)
+        }
     }
 
     suspend fun search(
