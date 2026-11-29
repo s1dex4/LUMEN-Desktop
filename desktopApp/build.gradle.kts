@@ -7,7 +7,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 val appVersion: String = providers.gradleProperty("rambox.version").orNull
     ?.removePrefix("v")
     ?.takeIf { it.isNotBlank() }
-    ?: "1.0"
+    ?: "0.1.0-dev"
 
 /** Which platform this build is *for*, which is the host unless told otherwise. */
 val hostIsWindows = System.getProperty("os.name").contains("Windows", ignoreCase = true)
@@ -388,7 +388,7 @@ val windowsPortableAssemble by tasks.registering {
     group = "distribution"
     description = "Lays out a Windows-runnable folder: application jars, Windows natives, launcher."
     dependsOn(tasks.named("jar"))
-    val stage = windowsPortableDir.map { it.dir("RamBox") }
+    val stage = windowsPortableDir.map { it.dir("LUMEN") }
     val appJar = tasks.named<Jar>("jar").flatMap { it.archiveFile }
     val runtime = configurations.named("runtimeClasspath")
     val version = appVersion
@@ -417,15 +417,15 @@ val windowsPortableAssemble by tasks.registering {
             val name = if (group.isNullOrBlank()) artifact.file.name else "$group.${artifact.file.name}"
             artifact.file.copyTo(File(lib, name), overwrite = true)
         }
-        appJar.get().asFile.copyTo(File(lib, "rambox-app.jar"), overwrite = true)
+        appJar.get().asFile.copyTo(File(lib, "lumen-app.jar"), overwrite = true)
 
         // `lib\*` rather than a spelled-out classpath: the wildcard is what keeps this working when
         // a dependency is added, and the JVM is what expands it.
-        File(target, "RamBox.bat").writeText(
+        File(target, "LUMEN.bat").writeText(
             buildString {
                 appendLine("@echo off")
                 appendLine("setlocal")
-                appendLine("rem RamBox, portable. Needs a Java 21+ runtime on PATH or in JAVA_HOME.")
+                appendLine("rem LUMEN, portable. Needs a Java 21+ runtime on PATH or in JAVA_HOME.")
                 appendLine("set \"HERE=%~dp0\"")
                 appendLine("set \"RUNNER=java\"")
                 appendLine("if defined JAVA_HOME set \"RUNNER=%JAVA_HOME%\\bin\\java\"")
@@ -447,7 +447,7 @@ val windowsPortableAssemble by tasks.registering {
         }
         val problems = buildList {
             if (!holds("com/music/rambox/desktop/MainKt.class")) {
-                add("the RamBox desktop entry point is missing")
+                add("the LUMEN desktop entry point is missing")
             }
             if (!holds("androidx/compose/runtime/Composer.class")) {
                 add("the Compose runtime is missing")
@@ -483,7 +483,7 @@ val windowsPortable by tasks.registering(Zip::class) {
     description = "Zips the portable Windows folder for copying to a Windows machine."
     dependsOn(windowsPortableAssemble)
     from(windowsPortableDir)
-    archiveFileName.set("RamBox-$appVersion-windows-portable.zip")
+    archiveFileName.set("LUMEN-$appVersion-windows-portable.zip")
     destinationDirectory.set(layout.buildDirectory.dir("distributions"))
     doLast { logger.lifecycle("windowsPortable: ${archiveFile.get().asFile.absolutePath}") }
 }
@@ -525,11 +525,11 @@ compose.desktop {
                 TargetFormat.Deb,
                 TargetFormat.Rpm,
             )
-            packageName = "RamBox"
+            packageName = "LUMEN"
             packageVersion = nativePackageVersion
-            description = if (targetOs == "windows") "RamBox" else "Aesthetic YouTube Music client"
-            vendor = "RamBox contributors"
-            copyright = "Copyright © 2026 RamBox contributors"
+            description = "LUMEN — Yandex Music desktop player"
+            vendor = "LUMEN contributors"
+            copyright = "Copyright © 2026 LUMEN contributors"
 
             modules(
                 "java.base",
@@ -557,9 +557,9 @@ compose.desktop {
 
             macOS {
                 iconFile.set(project.file("packaging/icons/AppIcon.icns"))
-                bundleID = "com.music.rambox"
+                bundleID = "com.lumen.desktop"
                 appCategory = "public.app-category.music"
-                dockName = "RamBox"
+                dockName = "LUMEN"
                 infoPlist {
                     extraKeysRawXml = """
                         <key>NSRequiresAquaSystemAppearance</key>
@@ -578,8 +578,8 @@ compose.desktop {
 
             windows {
                 iconFile.set(project.file("packaging/icons/AppIcon.ico"))
-                upgradeUuid = "8f3c1d24-6a2b-4f5e-9c17-2b8d54e0a913"
-                menuGroup = "RamBox"
+                upgradeUuid = "c3a69dc5-15d7-4af3-b992-773154f3be2c"
+                menuGroup = "LUMEN"
                 shortcut = true
                 dirChooser = false
                 perUserInstall = true
