@@ -27,6 +27,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 internal object DesktopWebSignIn {
     private const val SPOTIFY_COOKIE = "sp_dc"
     private const val SPOTIFY_URL = "https://open.spotify.com/"
+    private const val SPOTIFY_ORIGIN = "https://open.spotify.com"
 
     val available: Boolean get() = DesktopFxRuntime.available
 
@@ -97,7 +98,7 @@ internal object DesktopWebSignIn {
         }
 
         private fun onPage(url: String) {
-            if (url.startsWith(SPOTIFY_URL)) {
+            if (url.startsWith(SPOTIFY_ORIGIN)) {
                 spotifySession()?.let { complete(Result.success(it)) }
             }
         }
