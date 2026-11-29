@@ -14,7 +14,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 
-private val YANDEX_TRACK_KEY = Regex("""^yandex:\\d+(?::\\d+)?$""")
+private val YANDEX_TRACK_KEY = Regex("""^yandex:\d+(?::\d+)?$""")
 
 internal fun isYandexTrackKey(value: String): Boolean = YANDEX_TRACK_KEY.matches(value)
 
