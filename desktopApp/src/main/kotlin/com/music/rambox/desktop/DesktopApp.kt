@@ -3814,6 +3814,18 @@ fun LumenDesktopApp() {
                                     waveItems.firstOrNull()?.let { startRadio(it.toSong()) }
                                 },
                                 onSignIn = { overlays.yandexToken = true },
+                                onSaveSettings = { mood, diversity, language ->
+                                    scope.launch {
+                                        YandexMusicApi.setMyWaveSettings(mood, diversity, language)
+                                            .onSuccess {
+                                                DesktopPlayerHost.showMessage("Настройки Моей волны сохранены")
+                                                loadHome()
+                                            }
+                                            .onFailure {
+                                                DesktopPlayerHost.showMessage("Не удалось сохранить настройки: ${it.message}")
+                                            }
+                                    }
+                                },
                             )
                             Box(Modifier.weight(1f)) {
                                 HomeScreen(
@@ -7014,64 +7026,80 @@ private fun DesktopMyWaveHero(
     loading: Boolean,
     onPlay: () -> Unit,
     onSignIn: () -> Unit,
+    onSaveSettings: (moodEnergy: String, diversity: String, language: String) -> Unit,
 ) {
+    val settingsOpen = remember { mutableStateOf(false) }
+    val mood = remember { mutableStateOf("all") }
+    val diversity = remember { mutableStateOf("default") }
+    val language = remember { mutableStateOf("any") }
+    val moodMenu = remember { mutableStateOf(false) }
+    val diversityMenu = remember { mutableStateOf(false) }
+    val languageMenu = remember { mutableStateOf(false) }
+    val moods = listOf("all" to "Любое", "fun" to "Весёлое", "active" to "Энергичное", "calm" to "Спокойное", "sad" to "Грустное")
+    val diversities = listOf("default" to "Сбалансированная", "favorite" to "Любимое", "popular" to "Популярное", "discover" to "Новое")
+    val languages = listOf("any" to "Любой", "russian" to "Русский", "not-russian" to "Не русский")
     Box(
         Modifier
             .fillMaxWidth()
             .padding(start = DesktopPageGutter, end = DesktopPageGutter, top = 18.dp, bottom = 10.dp)
             .clip(RoundedCornerShape(24.dp))
-            .background(
-                Brush.linearGradient(
-                    listOf(Color(0xFF44216E), Color(0xFF1E3768), Color(0xFF17212F)),
-                ),
-            )
+            .background(Brush.linearGradient(listOf(Color(0xFF44216E), Color(0xFF1E3768), Color(0xFF17212F))))
             .padding(horizontal = 26.dp, vertical = 22.dp),
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("МОЯ ВОЛНА", color = Color.White.copy(alpha = 0.72f), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.8.sp)
+            Text("Музыка, которая чувствует твой ритм", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
-                text = "МОЯ ВОЛНА",
-                color = Color.White.copy(alpha = 0.72f),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.8.sp,
+                if (signedIn) "Персональная волна Яндекс Музыки — на основе твоих прослушиваний."
+                else "Подключи Яндекс Музыку, чтобы запустить персональную волну.",
+                color = Color.White.copy(alpha = 0.78f), fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = "Музыка, которая чувствует твой ритм",
-                color = Color.White,
-                fontSize = 25.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = if (signedIn) "Персональная волна Яндекс Музыки — на основе твоих прослушиваний."
-                    else "Подключи Яндекс Музыку, чтобы запустить персональную волну.",
-                color = Color.White.copy(alpha = 0.78f),
-                fontSize = 13.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Button(
-                onClick = if (signedIn) onPlay else onSignIn,
-                enabled = !loading,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color.White,
-                    contentColor = Color(0xFF171717),
-                    disabledContainerColor = Color.White.copy(alpha = 0.65f),
-                ),
-                shape = RoundedCornerShape(50),
-            ) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                Spacer(Modifier.width(7.dp))
-                Text(
-                    if (!signedIn) "Подключить Яндекс Музыку"
-                    else if (loading) "Загружаем волну…"
-                    else "Слушать Мою волну",
-                    fontWeight = FontWeight.SemiBold,
-                )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = if (signedIn) onPlay else onSignIn,
+                    enabled = !loading,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF171717)),
+                    shape = RoundedCornerShape(50),
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                    Spacer(Modifier.width(7.dp))
+                    Text(if (!signedIn) "Подключить Яндекс Музыку" else if (loading) "Загружаем волну…" else "Слушать Мою волну", fontWeight = FontWeight.SemiBold)
+                }
+                if (signedIn) {
+                    TextButton(onClick = { settingsOpen.value = !settingsOpen.value }) {
+                        Icon(Icons.Rounded.Tune, contentDescription = null, tint = Color.White)
+                        Spacer(Modifier.width(5.dp))
+                        Text("Настроить волну", color = Color.White)
+                    }
+                }
+            }
+            if (settingsOpen.value && signedIn) {
+                Text("Персонализация Яндекс Музыки", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box {
+                        TextButton(onClick = { moodMenu.value = true }) { Text("Настроение: " + moods.first { it.first == mood.value }.second, color = Color.White) }
+                        DropdownMenu(expanded = moodMenu.value, onDismissRequest = { moodMenu.value = false }) {
+                            moods.forEach { (value, label) -> DropdownMenuItem(text = { Text(label) }, onClick = { mood.value = value; moodMenu.value = false }) }
+                        }
+                    }
+                    Box {
+                        TextButton(onClick = { diversityMenu.value = true }) { Text("Музыка: " + diversities.first { it.first == diversity.value }.second, color = Color.White) }
+                        DropdownMenu(expanded = diversityMenu.value, onDismissRequest = { diversityMenu.value = false }) {
+                            diversities.forEach { (value, label) -> DropdownMenuItem(text = { Text(label) }, onClick = { diversity.value = value; diversityMenu.value = false }) }
+                        }
+                    }
+                    Box {
+                        TextButton(onClick = { languageMenu.value = true }) { Text("Язык: " + languages.first { it.first == language.value }.second, color = Color.White) }
+                        DropdownMenu(expanded = languageMenu.value, onDismissRequest = { languageMenu.value = false }) {
+                            languages.forEach { (value, label) -> DropdownMenuItem(text = { Text(label) }, onClick = { language.value = value; languageMenu.value = false }) }
+                        }
+                    }
+                }
+                Button(
+                    onClick = { onSaveSettings(mood.value, diversity.value, language.value) },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF171717)),
+                    shape = RoundedCornerShape(50),
+                ) { Text("Сохранить настройки", fontWeight = FontWeight.SemiBold) }
             }
         }
     }
