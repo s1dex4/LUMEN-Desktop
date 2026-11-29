@@ -95,20 +95,20 @@ internal object DesktopSourceRegistry {
         override suspend fun matches(song: Song): List<Song> = DesktopJioSaavn.matches(song)
     }
 
-    private class YouTubeAdapter(
+    private class YandexAdapter(
         override val config: DesktopSourceConfig,
     ) : SourceAdapter {
         override val descriptor: DesktopSourceDescriptor
             get() = config.descriptor()
 
         override suspend fun resolve(song: Song, quality: String?): Result<DesktopStream?> =
-            DesktopStreamClient.resolve(song, youtubeCeiling(quality)).map { it.copy(sourceId = config.id) }
+            DesktopStreamClient.resolve(song, yandexCeiling(quality)).map { it.copy(sourceId = config.id) }
 
         /** Allows an unavailable module/Jio stream to fall back by identity. */
-        override suspend fun matches(song: Song): List<Song> = youTubeMatches(song)
+        override suspend fun matches(song: Song): List<Song> = yandexMatches(song)
     }
 
-    /** YouTube Music's copies of [song], most confident first, found by title and artist. */
+    /** Yandex Music's copies of [song], most confident first, found by title and artist. */
     private suspend fun youTubeMatches(song: Song): List<Song> {
         if (song.title.isBlank() || song.isVideo) return emptyList()
         for (query in DesktopTrackMatcher.queries(song)) {
@@ -121,16 +121,16 @@ internal object DesktopSourceRegistry {
     }
 
     /**
-     * The YouTube upload Automix measures [song] on: the row itself when it is one, else the best
-     * YouTube Music match for an addon, module or JioSaavn row. Android's
+     * The Yandex upload Automix measures [song] on: the row itself when it is one, else the best
+     * Yandex Music match for an addon, module or JioSaavn row. Android's
      * `TrackAnalyzer.analysisUriFor` does the same.
      */
     suspend fun youTubeIdentity(song: Song): Song? =
-        if (hasYouTubeOriginal(song)) song else youTubeMatches(song).firstOrNull()
+        if (hasYandexOriginal(song)) song else youTubeMatches(song).firstOrNull()
 
     /**
-     * Whether resolving [song] could ask an addon for it — an addon's own row, or a YouTube row
-     * with an addon ranked above YouTube to substitute it.
+     * Whether resolving [song] could ask an addon for it — an addon's own row, or a Yandex row
+     * with an addon ranked above Yandex to substitute it.
      *
      * Such a track is not read ahead: an addon is only asked for a stream once the track is about
      * to play, as on Android, whose read-ahead only warms sources that are
@@ -140,7 +140,7 @@ internal object DesktopSourceRegistry {
         val addons = playbackAdapters(null).filterIsInstance<AddonAdapter>()
         if (addons.isEmpty()) return false
         if (DesktopAddonSource.parseTrack(song.videoId) != null) return true
-        return hasYouTubeOriginal(song) && !song.isVideo && !DesktopOriginalVersion.isPinned(song.videoId)
+        return hasYandexOriginal(song) && !song.isVideo && !DesktopOriginalVersion.isPinned(song.videoId)
     }
 
     private fun DesktopSourceConfig.descriptor() = DesktopSourceDescriptor(
@@ -181,7 +181,7 @@ internal object DesktopSourceRegistry {
                     DesktopSourceKind.MODULE,
                     -> ModuleAdapter(config)
                     DesktopSourceKind.JIOSAAVN -> JioAdapter(config)
-                    DesktopSourceKind.YOUTUBE -> YouTubeAdapter(config)
+                    DesktopSourceKind.YANDEX -> YandexAdapter(config)
                 }
             }
 
@@ -191,7 +191,7 @@ internal object DesktopSourceRegistry {
 
     fun isEnabled(sourceId: String): Boolean = configs().firstOrNull { it.id == sourceId }?.enabled == true
 
-    /** Searching is YouTube Music's job, and only YouTube Music's. */
+    /** Searching is Yandex Music's job, and only Yandex Music's. */
     suspend fun search(query: String, filter: SearchFilter): Result<List<SearchResult>> =
         DesktopSearchClient.search(query, filter)
 
@@ -256,7 +256,7 @@ internal object DesktopSourceRegistry {
             error("${owned.descriptor.name} did not return an audio stream")
         }
 
-        // A normal YouTube row is offered to every higher-priority source first so a configured
+        // A normal Yandex row is offered to every higher-priority source first so a configured
         // FLAC/module or JioSaavn copy is used when available.
         for (source in available.filter {
             it.config.kind != DesktopSourceKind.YOUTUBE &&
@@ -268,10 +268,10 @@ internal object DesktopSourceRegistry {
                 ?.takeIf { playableHere(source, it) }
                 ?.let { return@runCatching it }
         }
-        val youtube = available.firstOrNull {
+        val yandex = available.firstOrNull {
             it.config.kind == DesktopSourceKind.YOUTUBE && it.config.id != excludedSourceId
         }
-            // YouTube is the non-removable fallback and is force-enabled on read.
+            // Yandex is the non-removable fallback and is force-enabled on read.
             ?: error(
                 if (excludedSourceId != null) {
                     "No other source has a copy of this track"
@@ -279,17 +279,17 @@ internal object DesktopSourceRegistry {
                     "No enabled music source is configured"
                 },
             )
-        // A held-back addon row carries that addon's id, which means nothing to YouTube.
-        val target = if (heldBack) youtube.match(song) ?: error("No other source has a copy of this track") else song
-        youtube.resolve(target, quality).fold(
-            onSuccess = { it ?: error("${youtube.descriptor.name} did not return an audio stream") },
+        // A held-back addon row carries that addon's id, which means nothing to Yandex.
+        val target = if (heldBack) yandex.match(song) ?: error("No other source has a copy of this track") else song
+        yandex.resolve(target, quality).fold(
+            onSuccess = { it ?: error("${yandex.descriptor.name} did not return an audio stream") },
             onFailure = { throw it },
         )
     }
 
     /**
-     * Resolves a track for immediate playback, racing the sources ranked above YouTube against
-     * YouTube itself.
+     * Resolves a track for immediate playback, racing the sources ranked above Yandex against
+     * Yandex itself.
      */
     suspend fun resolveLive(
         song: Song,
@@ -304,27 +304,27 @@ internal object DesktopSourceRegistry {
             return@runCatching DesktopLiveResolution(resolve(song, quality, excludedSourceId).getOrThrow())
         }
 
-        val youtube = available.firstOrNull {
+        val yandex = available.firstOrNull {
             it.config.kind == DesktopSourceKind.YOUTUBE && it.config.id != excludedSourceId
         }
         val higher = if (DesktopOriginalVersion.isPinned(song.videoId)) {
-            // Sent back to YouTube's own upload by hand.
-            DesktopTrackLog.log("'${song.title}' is pinned to YouTube's original by the listener")
+            // Sent back to Yandex's own upload by hand.
+            DesktopTrackLog.log("'${song.title}' is pinned to Yandex's original by the listener")
             emptyList()
         } else {
             available.filter {
                 it.config.kind != DesktopSourceKind.YOUTUBE && it.config.id != excludedSourceId
             }
         }
-        // Nothing outranks YouTube, so there is no race to run — this is the plain resolve.
-        if (higher.isEmpty() || youtube == null) {
+        // Nothing outranks Yandex, so there is no race to run — this is the plain resolve.
+        if (higher.isEmpty() || yandex == null) {
             return@runCatching DesktopLiveResolution(resolve(song, quality, excludedSourceId).getOrThrow())
         }
 
         // Both legs are parented to the registry's own scope rather than the caller's.
         DesktopTrackLog.log(
             "resolving '${song.title}' by '${song.artist}' — racing " +
-                higher.joinToString { it.descriptor.name } + " against YouTube",
+                higher.joinToString { it.descriptor.name } + " against Yandex",
         )
         if (song.isVideo) {
             // A video upload is another recording, and can be another song altogether — the sources
@@ -338,33 +338,33 @@ internal object DesktopSourceRegistry {
         val lookup = scope.async {
             withTimeoutOrNull(SUBSTITUTE_TIMEOUT_MS) { firstSubstitute(higher, song, quality) }
         }
-        val fallback = scope.async { youtube.resolve(song, quality).getOrNull() }
+        val fallback = scope.async { yandex.resolve(song, quality).getOrNull() }
 
         val quick: DesktopStream? = select {
             lookup.onAwait { it }
-            // A YouTube leg that finished without a URL has not won anything.
+            // A Yandex leg that finished without a URL has not won anything.
             fallback.onAwait { stream -> if (stream != null) null else lookup.await() }
         }
 
         if (quick != null) {
             fallback.cancel()
             DesktopTrackLog.log(
-                "substituted: '${song.title}' served by ${sourceNameFor(quick)} over YouTube" +
+                "substituted: '${song.title}' served by ${sourceNameFor(quick)} over Yandex" +
                     " at ${quick.format.summary.ifBlank { "an unstated format" }}",
             )
             // Winning the race is not the same as being the best copy.
             return@runCatching DesktopLiveResolution(quick, betterThan(quick, higher, song, quality))
         }
 
-        val youtubeStream = fallback.await()
+        val yandexStream = fallback.await()
             ?: lookup.await()
             ?: error("No enabled music source could play this track")
         // Still running means it lost the race rather than ran out of answers.
         val pending = lookup.takeIf { it.isActive }
         if (pending != null) {
-            DesktopTrackLog.log("'${song.title}' started on YouTube while the other sources keep looking")
+            DesktopTrackLog.log("'${song.title}' started on Yandex while the other sources keep looking")
         }
-        DesktopLiveResolution(youtubeStream, pending)
+        DesktopLiveResolution(yandexStream, pending)
     }
 
     /**
@@ -425,7 +425,7 @@ internal object DesktopSourceRegistry {
     /**
      * A second look, asked from scratch once the first one has settled for nothing better.
      *
-     * The live race deliberately takes the first copy that beats YouTube, so a slower lossless
+     * The live race deliberately takes the first copy that beats Yandex, so a slower lossless
      * source can still be searching when a lossy one wins — and a source that answered HTTP 502
      * that minute may well answer properly now. Mirrors Android's `SourceResolver.upgradeFor`.
      */
@@ -532,8 +532,8 @@ internal object DesktopSourceRegistry {
         return true
     }
 
-    /** Whether this row has a YouTube upload behind it to go back to. */
-    fun hasYouTubeOriginal(song: Song): Boolean =
+    /** Whether this row has a Yandex upload behind it to go back to. */
+    fun hasYandexOriginal(song: Song): Boolean =
         DesktopAddonSource.parseTrack(song.videoId) == null &&
             DesktopModuleSource.parseTrack(song.videoId) == null &&
             !song.videoId.startsWith("jiosaavn:") &&
@@ -545,7 +545,7 @@ internal object DesktopSourceRegistry {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    /** How long the live path waits on the sources before starting on whatever YouTube has. */
+    /** How long the live path waits on the sources before starting on whatever Yandex has. */
     private const val SUBSTITUTE_TIMEOUT_MS = 20_000L
 
     /**
@@ -569,5 +569,5 @@ internal object DesktopSourceRegistry {
             DesktopAudioQuality.entries.firstOrNull { it.name.equals(override, ignoreCase = true) }
         } ?: DesktopPersistence().audioQuality()
 
-    private fun youtubeCeiling(qualityOverride: String?): Int = ceiling(qualityOverride).maxKbps
+    private fun yandexCeiling(qualityOverride: String?): Int = ceiling(qualityOverride).maxKbps
 }
