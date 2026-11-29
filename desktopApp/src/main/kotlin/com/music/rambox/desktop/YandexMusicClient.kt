@@ -92,7 +92,7 @@ internal object YandexMusicClient {
         val id: String,
         @Volatile var batchId: String?,
         @Volatile var initialSequence: List<JsonElement> = emptyList(),
-        val returnedTrackIds: CopyOnWriteArrayList<String> = CopyOnWriteArrayList(),
+        val playedTrackIds: CopyOnWriteArrayList<String> = CopyOnWriteArrayList(),
     )
 
     fun isConnected(): Boolean = tokenOrNull() != null
@@ -623,7 +623,7 @@ internal object YandexMusicClient {
             context.initialSequence = emptyList()
             batchId = context.batchId
         } else {
-            val queue = context.returnedTrackIds.joinToString(",") { "\"${jsonEscape(it)}\"" }
+            val queue = context.playedTrackIds.joinToString(",") { "\"${jsonEscape(it)}\"" }
             val body = """{"queue":[$queue]}"""
             val response = apiJson(token, "/rotor/session/${encode(context.id)}/tracks", body)
                 .objectOrEmpty()["result"].objectOrEmpty()
@@ -634,8 +634,6 @@ internal object YandexMusicClient {
         val songs = entries.mapNotNull { item ->
             val track = item.objectOrEmpty()["track"] ?: item
             song(track)?.copy(radioName = "Моя волна")?.also { resolved ->
-                val trackRef = feedbackTrackId(resolved)
-                if (trackRef !in context.returnedTrackIds) context.returnedTrackIds.add(trackRef)
                 waveSessionByTrack[resolved.videoId] = context.id
                 waveBatchByTrack[resolved.videoId] = batchId.orEmpty()
             }
@@ -668,6 +666,12 @@ internal object YandexMusicClient {
                 .onFailure { waveStartedSessions.remove(sessionId) }
         }
         postWaveFeedback(token, sessionId, type, song, effectiveBatch, totalPlayedSeconds, from)
+        if (type == "trackFinished" || type == "skip") {
+            song?.let { completed ->
+                val trackRef = feedbackTrackId(completed)
+                if (trackRef !in context.playedTrackIds) context.playedTrackIds.add(trackRef)
+            }
+        }
         if (type == "radioStarted") waveStartedSessions.add(sessionId)
         Unit
     }
