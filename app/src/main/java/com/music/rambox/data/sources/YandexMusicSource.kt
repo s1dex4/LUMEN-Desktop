@@ -195,7 +195,9 @@ private object YandexMusicApi {
                     albums.forEach { add(SearchResult.Browse(it)) }
                     playlists.forEach { add(SearchResult.Browse(it)) }
                 }
-                SearchFilter.SONGS, SearchFilter.VIDEOS -> tracks.forEach { add(SearchResult.Track(it)) }
+                SearchFilter.SONGS -> tracks.forEach { add(SearchResult.Track(it)) }
+                // Yandex Music is audio-only; never surface a music track as a video result.
+                SearchFilter.VIDEOS -> Unit
                 SearchFilter.ARTISTS -> artists.forEach { add(SearchResult.Browse(it)) }
                 SearchFilter.ALBUMS -> albums.forEach { add(SearchResult.Browse(it)) }
                 SearchFilter.PLAYLISTS -> playlists.forEach { add(SearchResult.Browse(it)) }
