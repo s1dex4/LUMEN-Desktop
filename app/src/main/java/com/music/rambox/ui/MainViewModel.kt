@@ -1839,8 +1839,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Refreshes the core feed without blanking the current Play page first. */
     private suspend fun refreshHome(identity: String?) = coroutineScope {
         val yandex = yandexSource()
-        val recent = if (_signedIn.value) async {
-            yandex?.homeRecentlyPlayed() ?: YtMusicRepository.homeRecentlyPlayed()
+        val recent = if (_signedIn.value && yandex == null) async {
+            YtMusicRepository.homeRecentlyPlayed()
         } else null
         (yandex?.home() ?: YtMusicRepository.home()).onSuccess { feed ->
             if (identity != listenerKey()) return@onSuccess
