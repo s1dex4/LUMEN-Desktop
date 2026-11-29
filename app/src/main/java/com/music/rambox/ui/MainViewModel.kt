@@ -1258,7 +1258,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val name = title.trim()
         if (name.isBlank() || name == playlist.title) return
         viewModelScope.launch {
-            YtMusicRepository.renamePlaylist(playlist.playlistId, name).fold(
+            (yandexSource()?.renamePlaylist(playlist.playlistId, name)
+                ?: YtMusicRepository.renamePlaylist(playlist.playlistId, name)).fold(
                 onSuccess = {
                     setPlaylistTitle(playlist, name)
                     libraryStale = true
@@ -1317,7 +1318,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun deletePlaylist(playlist: UserPlaylist) {
         if (!requireSignIn()) return
         viewModelScope.launch {
-            YtMusicRepository.deletePlaylist(playlist.playlistId).fold(
+            (yandexSource()?.deletePlaylist(playlist.playlistId)
+                ?: YtMusicRepository.deletePlaylist(playlist.playlistId)).fold(
                 onSuccess = {
                     _playlists.value = _playlists.value
                         .filterNot { it.playlistId == playlist.playlistId }
