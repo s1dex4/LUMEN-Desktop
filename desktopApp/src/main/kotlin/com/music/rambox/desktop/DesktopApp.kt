@@ -17,7 +17,6 @@ import com.music.rambox.ui.components.trackColumnWidth
 import com.music.rambox.ui.replay.ReplayCreditCard
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
-import com.music.rambox.data.YtMusicRepository
 import com.music.rambox.data.model.EntityType
 import com.music.rambox.data.model.SearchHistoryEntity
 import com.music.rambox.ui.LocalPullToRefreshEnabled
@@ -1884,7 +1883,7 @@ fun RamBoxDesktopApp() {
     // Refetched on opening the page rather than cached for the session: the
     // point of it is that something played elsewhere shows up here.
     LaunchedEffect(destination, yandexConnected, sessionRevision) {
-        if (destination != DesktopDestination.HISTORY || !youtubeSignedIn) return@LaunchedEffect
+        if (destination != DesktopDestination.HISTORY) return@LaunchedEffect
         DesktopSearchClient.history().onSuccess { remoteHistory = it }
     }
     LaunchedEffect(selectedSong?.videoId, overlays.nowPlaying) {
@@ -1968,7 +1967,7 @@ fun RamBoxDesktopApp() {
      * Android opens the same `SongActionsSheet` from every one of them.
      */
     fun songActionsFor(song: Song) = DesktopSongActions(
-        signedIn = youtubeSignedIn,
+        signedIn = yandexConnected,
         disliked = song.videoId in dislikedIds,
         downloaded = downloads.any { it.videoId == song.videoId },
         downloadInProgress = song.videoId in downloadInProgress,
@@ -2514,7 +2513,7 @@ fun RamBoxDesktopApp() {
 
     suspend fun loadExplore() {
         if (!youtubeSourceEnabled) {
-            exploreState = UiState.Error("YouTube Music is disabled")
+            exploreState = UiState.Error("Подключи Яндекс Музыку в настройках LUMEN")
             return
         }
         exploreState = UiState.Loading
@@ -2774,7 +2773,7 @@ fun RamBoxDesktopApp() {
 
     /** The song menu's verbs for [song], as the player sheet offers them. */
     fun playerSongActions(song: Song) = DesktopSongActions(
-        signedIn = youtubeSignedIn,
+        signedIn = yandexConnected,
         disliked = song.videoId in dislikedIds,
         downloaded = downloads.any { it.videoId == song.videoId },
         downloadInProgress = song.videoId in downloadInProgress,
@@ -3149,7 +3148,7 @@ fun RamBoxDesktopApp() {
                             },
                             shuffleEnabled = shuffle,
                             autoplayEnabled = DesktopAutoplay.enabled(partyState, autoplay),
-                            signedIn = youtubeSignedIn,
+                            signedIn = yandexConnected,
                             accountName = yandexAccountName.takeIf(String::isNotBlank),
                             likeStatus = when (current.videoId) {
                                 in likedIds -> LikeStatus.LIKE
@@ -3202,7 +3201,10 @@ fun RamBoxDesktopApp() {
                                     openArtist(id, name)
                                 } else {
                                     scope.launch {
-                                        YtMusicRepository.findArtistPageId(name).getOrNull()
+                                        DesktopSearchClient.search(name, SearchFilter.ARTISTS).getOrNull()
+                                            ?.mapNotNull { (it as? SearchResult.Browse)?.item }
+                                            ?.firstOrNull()
+                                            ?.browseId
                                             ?.let { found -> openArtist(found, name) }
                                     }
                                 }
@@ -3283,7 +3285,7 @@ fun RamBoxDesktopApp() {
                     }
                     if (spotifyImportOpen) {
                         DesktopSpotifyImportDialog(
-                            signedIn = youtubeSignedIn,
+                            signedIn = yandexConnected,
                             onImported = ::importSpotifyPlaylist,
                             onDismiss = { spotifyImportOpen = false },
                         )
@@ -3339,7 +3341,7 @@ fun RamBoxDesktopApp() {
                             song = playlistTarget,
                             accountPlaylists = accountPlaylists,
                             localPlaylists = playlists,
-                            signedIn = youtubeSignedIn,
+                            signedIn = yandexConnected,
                             canUseAccount = playlistTarget
                                 ?.let { DesktopSearchClient.isVideoId(it.videoId) } ?: true,
                             busy = playlistBusy,
@@ -3727,7 +3729,7 @@ fun RamBoxDesktopApp() {
                             onShelfItemClick = ::openShelfItem,
                             // A channel subscription is the account's, so a guest is never shown
                             // the button.
-                            onToggleSubscription = if (youtubeSignedIn) ::toggleSubscription else null,
+                            onToggleSubscription = null,
                             contentPadding = contentPadding,
                         )
                         openedCollection?.loading == true -> DesktopPageScaffold(contentPadding) {
@@ -3780,7 +3782,7 @@ fun RamBoxDesktopApp() {
                             pullState = rememberPullToRefreshState(),
                             contentPadding = sharedPagePadding,
                             title = null,
-                            signedIn = youtubeSignedIn,
+                            signedIn = yandexConnected,
                             onSignIn = { yandexConnectOpen = true },
                             onItemLongPress = { item -> if (item.videoId != null) openMenu(item.toSong()) },
                             onLoadMore = ::loadMoreHome,
@@ -3929,7 +3931,7 @@ fun RamBoxDesktopApp() {
                             )
                         }
                         destination == DesktopDestination.LIBRARY -> LibraryScreen(
-                            signedIn = youtubeSignedIn,
+                            signedIn = yandexConnected,
                             state = libraryState,
                             listState = libraryListState,
                             onShelfItemClick = ::openLibraryItem,
