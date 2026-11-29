@@ -108,6 +108,12 @@ class YandexMusicSource(
 
     suspend fun home(): Result<HomeFeed> = YandexMusicApi.home(token, configId)
 
+    suspend fun setWaveSettings(moodEnergy: String, diversity: String, language: String): Result<HomeFeed> =
+        YandexMusicApi.setWaveSettings(token, configId, moodEnergy, diversity, language)
+
+    suspend fun explore(browseId: String): Result<List<HomeShelf>> =
+        YandexMusicApi.explore(token, configId, browseId)
+
     suspend fun radio(trackId: String): Result<List<Song>> =
         YandexMusicApi.myWave(token, configId, trackId)
 
@@ -244,25 +250,7 @@ private object YandexMusicApi {
 
     suspend fun library(token: String, configId: String): Result<LibraryPage> = capture {
         val uid = account(token).uid
-        val likesRoot = apiRequest(token, "/users/$uid/likes/tracks")
-        val entries = likesRoot.obj("result")?.obj("library")?.elements("tracks").orEmpty()
-        val ids = entries.mapNotNull { element ->
-            val item = element as? JsonObject
-            val idElement = item?.get("id") ?: element
-            val nested = idElement as? JsonObject
-            val rawId = when (idElement) {
-                is JsonObject -> idElement.string("id")
-                is JsonPrimitive -> idElement.contentOrNull
-                else -> null
-            }
-            val albumId = nested?.string("albumId") ?: item?.string("albumId")
-            if (!rawId.isNullOrBlank() && !albumId.isNullOrBlank()) "$rawId:$albumId" else rawId
-        }.filter { it.substringBefore(':').matches(Regex("\\d+")) }.distinct()
-        val liked = ids.chunked(50).flatMap { batch ->
-            val query = batch.joinToString(",") { trackId(it) }
-            apiRequest(token, "/tracks?track-ids=${enc(query)}")
-                .array("result").orEmpty().mapNotNull { it.asTrack(configId) }
-        }
+        val liked = likedTracks(token, configId)
         val playlistsRoot = apiRequest(token, "/users/$uid/playlists/list")
         val playlists = playlistsRoot.array("result").orEmpty().mapNotNull { item ->
             val kind = item.string("kind") ?: return@mapNotNull null
@@ -275,10 +263,25 @@ private object YandexMusicApi {
                 browseId = "ym:playlist:$uid:$kind",
             )
         }
+        val likedShelf = if (liked.isNotEmpty()) HomeShelf(
+            title = "Мне нравится",
+            items = listOf(
+                ShelfItem(
+                    title = "Понравившиеся треки",
+                    subtitle = "${liked.size} треков",
+                    thumbnailUrl = liked.firstOrNull()?.thumbnailUrl,
+                    videoId = null,
+                    browseId = "ym:liked:$uid",
+                ),
+            ),
+        ) else null
         LibraryPage(
             likedSongs = liked,
             librarySongs = emptyList(),
-            shelves = listOfNotNull(if (playlists.isNotEmpty()) HomeShelf("Плейлисты", playlists) else null),
+            shelves = listOfNotNull(
+                likedShelf,
+                if (playlists.isNotEmpty()) HomeShelf("Плейлисты", playlists) else null,
+            ),
         )
     }
 
@@ -428,6 +431,17 @@ private object YandexMusicApi {
         require(parts.size >= 3 && parts.firstOrNull() == "ym") { "Неизвестная ссылка Яндекс Музыки." }
         val kind = parts[1]
         val id = parts.last()
+        if (kind == "liked") {
+            val songs = likedTracks(token, configId)
+            return@capture YandexCollection(
+                browseId = browseId,
+                title = "Мне нравится",
+                subtitle = "${songs.size} треков",
+                thumbnailUrl = songs.firstOrNull()?.thumbnailUrl,
+                type = BrowseType.PLAYLIST,
+                songs = songs,
+            )
+        }
         val result: JsonObject
         val rawTracks: List<JsonObject>
         val type: BrowseType
@@ -480,6 +494,103 @@ private object YandexMusicApi {
         )
     }
 
+    suspend fun setWaveSettings(
+        token: String,
+        configId: String,
+        moodEnergy: String,
+        diversity: String,
+        language: String,
+    ): Result<HomeFeed> = capture {
+        require(moodEnergy in setOf("fun", "active", "calm", "sad", "all")) { "Неизвестное настроение Моей волны." }
+        require(diversity in setOf("favorite", "popular", "discover", "default")) { "Неизвестный режим разнообразия Моей волны." }
+        require(language in setOf("russian", "not-russian", "any")) { "Неизвестный языковой режим Моей волны." }
+        val payload = JsonObject(
+            mapOf(
+                "moodEnergy" to JsonPrimitive(moodEnergy),
+                "diversity" to JsonPrimitive(diversity),
+                "language" to JsonPrimitive(language),
+                "type" to JsonPrimitive("rotor"),
+            ),
+        ).toString()
+        apiRequest(
+            token,
+            "/rotor/station/user:onyourwave/settings3",
+            method = HttpMethod.Post,
+            body = payload,
+        )
+        val songs = myWave(token, configId, null).getOrThrow().take(36)
+        HomeFeed(
+            shelves = listOf(
+                HomeShelf(
+                    title = "Моя волна",
+                    subtitle = "Персональные рекомендации Яндекс Музыки",
+                    items = songs.map { ShelfItem(it.title, it.artist, it.thumbnailUrl, it.videoId, null) },
+                ),
+            ).filter { it.items.isNotEmpty() },
+            continuation = null,
+        )
+    }
+
+    suspend fun explore(token: String, configId: String, browseId: String): Result<List<HomeShelf>> = capture {
+        when (browseId) {
+            "ym:explore:hits", "ym:explore:radio" -> {
+                val result = apiRequest(token, "/landing3/chart/russia").obj("result")
+                    ?: error("Яндекс не вернул чарт.")
+                val chart = result.obj("chart") ?: result
+                val songs = chart.array("tracks").orEmpty().mapNotNull { row ->
+                    (row.obj("track") ?: row).asTrack(configId)
+                }
+                require(songs.isNotEmpty()) { "Яндекс пока не вернул треки чарта." }
+                val radio = browseId.endsWith(":radio")
+                listOf(
+                    HomeShelf(
+                        title = if (radio) "Радио по трекам" else "Хиты",
+                        subtitle = if (radio) "Выбери песню — запустим персональную волну от неё" else "Чарт Яндекс Музыки",
+                        items = songs.map { ShelfItem(it.title, it.artist, it.thumbnailUrl, it.videoId, null) },
+                    ),
+                )
+            }
+            "ym:explore:trends" -> {
+                val block = apiRequest(token, "/landing3/new-releases").obj("result")
+                    ?: error("Яндекс не вернул новые релизы.")
+                val albumIds = block.elements("newReleases").orEmpty()
+                    .mapNotNull { it.jsonPrimitive.contentOrNull }
+                    .filter { it.matches(Regex("\\d+")) }.distinct().take(24)
+                val albums = albumIds.mapNotNull { albumId ->
+                    val album = runCatching { apiRequest(token, "/albums/$albumId/with-tracks").obj("result") }
+                        .getOrNull() ?: return@mapNotNull null
+                    ShelfItem(
+                        title = album.string("title") ?: "Новый релиз",
+                        subtitle = album.artistNames(),
+                        thumbnailUrl = album.coverUrl(),
+                        videoId = null,
+                        browseId = "ym:album:$albumId",
+                    )
+                }
+                listOf(HomeShelf("Тренды и новые релизы", albums))
+            }
+            "ym:explore:playlists" -> {
+                val block = apiRequest(token, "/landing3/new-playlists").obj("result")
+                    ?: error("Яндекс не вернул новые плейлисты.")
+                val playlists = block.elements("newPlaylists").orEmpty().mapNotNull { entry ->
+                    val row = entry as? JsonObject ?: return@mapNotNull null
+                    val uid = row.string("uid") ?: return@mapNotNull null
+                    val kind = row.string("kind") ?: return@mapNotNull null
+                    val playlist = runCatching { apiRequest(token, "/users/$uid/playlists/$kind").obj("result") }
+                        .getOrNull() ?: return@mapNotNull null
+                    ShelfItem(
+                        title = playlist.string("title") ?: "Плейлист",
+                        subtitle = "${playlist.int("trackCount") ?: 0} треков",
+                        thumbnailUrl = playlist.coverUrl(),
+                        videoId = null,
+                        browseId = "ym:playlist:$uid:$kind",
+                    )
+                }
+                listOf(HomeShelf("Новые плейлисты", playlists))
+            }
+            else -> error("Неизвестный раздел Explore Яндекс Музыки.")
+        }.filter { it.items.isNotEmpty() }
+    }
     suspend fun lyrics(token: String, rawTrackId: String): Result<List<LyricLine>> = capture {
         require(token.length >= 20) { "Сначала подключите Яндекс Музыку в настройках источников." }
         val id = trackId(rawTrackId)
