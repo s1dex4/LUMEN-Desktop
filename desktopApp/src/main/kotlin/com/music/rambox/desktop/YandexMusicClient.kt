@@ -8,6 +8,7 @@ import com.music.rambox.data.model.LibraryPage
 import com.music.rambox.data.model.LikeStatus
 import com.music.rambox.data.model.PlaylistPrivacy
 import com.music.rambox.data.model.ShelfItem
+import kotlinx.serialization.json.JsonPrimitive
 import com.music.rambox.data.model.BrowseItem
 import com.music.rambox.data.model.BrowseType
 import com.music.rambox.data.model.SearchFilter
@@ -171,7 +172,7 @@ internal object YandexMusicClient {
             .getValueOrNull("library").objectOrEmpty()["tracks"].arrayOrEmpty()
         val ids = likes.mapNotNull { item ->
             val value = item.objectOrEmpty()
-            value.string("id") ?: item.jsonPrimitive.contentOrNull
+            value.string("id") ?: (item as? JsonPrimitive)?.contentOrNull
         }.distinct()
         val likedSongs = tracks(ids).getOrThrow()
 
@@ -242,9 +243,10 @@ internal object YandexMusicClient {
                 val account = accountStatus(token)
                 val result = apiJson(token, "/users/${account.uid}/playlists/$id")
                     .objectOrEmpty()["result"].objectOrEmpty()
-                val songs = result["tracks"].arrayOrEmpty().mapNotNull { item ->
+                val songs = result["tracks"].arrayOrEmpty().mapIndexedNotNull { index, item ->
                     val value = item.objectOrEmpty()
-                    song(value["track"] ?: item)
+                    val track = song(value["track"] ?: item) ?: return@mapIndexedNotNull null
+                    track.copy(setVideoId = (value.int("originalIndex") ?: index).toString())
                 }
                 DesktopCollection(
                     browseId = browseId,
@@ -296,6 +298,117 @@ internal object YandexMusicClient {
         }
         apiForm(token, endpoint, mapOf("track-ids" to id))
         Unit
+    }
+
+    suspend fun createPlaylist(
+        title: String,
+        privacy: PlaylistPrivacy,
+        videoIds: List<String> = emptyList(),
+    ): Result<String> = runCatching {
+        val token = tokenOrNull() ?: error("Подключи аккаунт Яндекс Музыки.")
+        val uid = accountStatus(token).uid
+        require(title.isNotBlank()) { "Название плейлиста не может быть пустым." }
+        val visibility = if (privacy == PlaylistPrivacy.PUBLIC) "public" else "private"
+        val response = apiForm(
+            token,
+            "/users/$uid/playlists/create",
+            mapOf("title" to title.trim(), "visibility" to visibility),
+        )
+        val result = json.parseToJsonElement(response).objectOrEmpty()["result"].objectOrEmpty()
+        val kind = result.string("kind") ?: error("Яндекс не вернул ID созданного плейлиста.")
+        if (videoIds.isNotEmpty()) addToPlaylistInternal(token, uid, kind, videoIds)
+        kind
+    }
+
+    suspend fun deletePlaylist(playlistId: String): Result<Unit> = runCatching {
+        val token = tokenOrNull() ?: error("Подключи аккаунт Яндекс Музыки.")
+        val uid = accountStatus(token).uid
+        apiForm(token, "/users/$uid/playlists/$playlistId/delete", emptyMap())
+        Unit
+    }
+
+    suspend fun renamePlaylist(playlistId: String, title: String): Result<Unit> = runCatching {
+        val token = tokenOrNull() ?: error("Подключи аккаунт Яндекс Музыки.")
+        val uid = accountStatus(token).uid
+        require(title.isNotBlank()) { "Название плейлиста не может быть пустым." }
+        apiForm(
+            token,
+            "/users/$uid/playlists/$playlistId/name",
+            mapOf("value" to title.trim()),
+        )
+        Unit
+    }
+
+    suspend fun addToPlaylist(playlistId: String, videoIds: List<String>): Result<Map<String, String>> = runCatching {
+        val token = tokenOrNull() ?: error("Подключи аккаунт Яндекс Музыки.")
+        val uid = accountStatus(token).uid
+        addToPlaylistInternal(token, uid, playlistId, videoIds)
+        videoIds.associateWith { it }
+    }
+
+    suspend fun removeFromPlaylist(
+        playlistId: String,
+        entries: List<Pair<String, String>>,
+    ): Result<Unit> = runCatching {
+        val token = tokenOrNull() ?: error("Подключи аккаунт Яндекс Музыки.")
+        val uid = accountStatus(token).uid
+        val positions = entries.mapNotNull { it.first.toIntOrNull() }.distinct().sortedDescending()
+        require(positions.isNotEmpty()) { "Не удалось определить позицию песни в плейлисте." }
+        val trackIds = entries.map { trackRef(it.second) }
+        val revision = playlistRevision(token, uid, playlistId)
+        val diff = buildString {
+            append("{")
+            append("\"op\":\"delete\",")
+            append("\"at\":\${positions.first()},")
+            append("\"tracks\":[")
+            append(trackIds.joinToString(",") { ref ->
+                "{\"id\":\"\${jsonEscape(ref.first)}\",\"albumId\":\"\${jsonEscape(ref.second)}\"}"
+            })
+            append("]}")
+        }
+        apiForm(
+            token,
+            "/users/$uid/playlists/$playlistId/change-relative",
+            mapOf("revision" to revision.toString(), "diff" to diff),
+        )
+        Unit
+    }
+
+    private suspend fun addToPlaylistInternal(
+        token: String,
+        uid: String,
+        playlistId: String,
+        videoIds: List<String>,
+    ) {
+        val tracks = videoIds.map(::trackRef).distinct()
+        if (tracks.isEmpty()) return
+        val revision = playlistRevision(token, uid, playlistId)
+        val diff = buildString {
+            append("{")
+            append("\"op\":\"insert\",")
+            append("\"at\":0,")
+            append("\"tracks\":[")
+            append(tracks.joinToString(",") { ref ->
+                "{\"id\":\"\${jsonEscape(ref.first)}\",\"albumId\":\"\${jsonEscape(ref.second)}\"}"
+            })
+            append("]}")
+        }
+        apiForm(
+            token,
+            "/users/$uid/playlists/$playlistId/change-relative",
+            mapOf("revision" to revision.toString(), "diff" to diff),
+        )
+    }
+
+    private suspend fun playlistRevision(token: String, uid: String, playlistId: String): Int {
+        val result = apiJson(token, "/users/$uid/playlists/$playlistId")
+            .objectOrEmpty()["result"].objectOrEmpty()
+        return result.int("revision") ?: 1
+    }
+
+    private fun trackRef(value: String): Pair<String, String> {
+        val parts = value.removePrefix("yandex:").split(':')
+        return (parts.getOrNull(0).orEmpty()) to (parts.getOrNull(1).orEmpty())
     }
 
     /** Fetches track metadata for a set of ids without relying on search ranking. */
