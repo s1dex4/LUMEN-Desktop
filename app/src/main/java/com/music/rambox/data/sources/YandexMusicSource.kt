@@ -553,10 +553,42 @@ private object YandexMusicApi {
         )
     }
 
+    /**
+     * Personal playlists (Day, Stash, Premiere, Deja Vu and Podcasts of the
+     * Week) are exposed by Yandex as virtual playlist kinds. The same
+     * uid/kind identifier is used by [browse], so a card always opens the
+     * actual current playlist rather than a locally cached copy.
+     */
+    private suspend fun personalPlaylistShelf(
+        token: String,
+        kind: String,
+        fallbackTitle: String,
+    ): HomeShelf {
+        val uid = account(token).uid
+        val playlist = apiRequest(token, "/users/$uid/playlists/${enc(kind)}").obj("result")
+            ?: error("Яндекс не вернул плейлист «$fallbackTitle».")
+        val title = playlist.string("title")?.takeIf(String::isNotBlank) ?: fallbackTitle
+        val count = playlist.int("trackCount") ?: playlist.array("tracks").orEmpty().size
+        return HomeShelf(
+            title = fallbackTitle,
+            subtitle = "Персональная подборка Яндекс Музыки",
+            items = listOf(
+                ShelfItem(
+                    title = title,
+                    subtitle = "$count треков",
+                    thumbnailUrl = playlist.coverUrl(),
+                    videoId = null,
+                    browseId = "ym:playlist:$uid:$kind",
+                ),
+            ),
+        )
+    }
+
     suspend fun explore(token: String, configId: String, browseId: String): Result<List<HomeShelf>> = capture {
         when (browseId) {
-            "ym:explore:hits", "ym:explore:radio" -> {
-                val result = apiRequest(token, "/landing3/chart/russia").obj("result")
+            "ym:explore:hits", "ym:explore:radio", "ym:explore:world" -> {
+                val chartType = if (browseId == "ym:explore:world") "world" else "russia"
+                val result = apiRequest(token, "/landing3/chart/$chartType").obj("result")
                     ?: error("Яндекс не вернул чарт.")
                 val chart = result.obj("chart") ?: result
                 val songs = chart.array("tracks").orEmpty().mapNotNull { row ->
@@ -564,14 +596,28 @@ private object YandexMusicApi {
                 }
                 require(songs.isNotEmpty()) { "Яндекс пока не вернул треки чарта." }
                 val radio = browseId.endsWith(":radio")
+                val world = browseId.endsWith(":world")
                 listOf(
                     HomeShelf(
-                        title = if (radio) "Радио по трекам" else "Хиты",
-                        subtitle = if (radio) "Выбери песню — запустим персональную волну от неё" else "Чарт Яндекс Музыки",
+                        title = when {
+                            radio -> "Радио по трекам"
+                            world -> "Мировой чарт"
+                            else -> "Хиты"
+                        },
+                        subtitle = when {
+                            radio -> "Выбери песню — запустим персональную волну от неё"
+                            world -> "Популярные треки со всего мира"
+                            else -> "Чарт Яндекс Музыки"
+                        },
                         items = songs.map { ShelfItem(it.title, it.artist, it.thumbnailUrl, it.videoId, null) },
                     ),
                 )
             }
+            "ym:explore:daily" -> listOf(personalPlaylistShelf(token, "daily", "Плейлист дня"))
+            "ym:explore:stash" -> listOf(personalPlaylistShelf(token, "missedLikes", "Тайник"))
+            "ym:explore:premiere" -> listOf(personalPlaylistShelf(token, "recentTracks", "Премьера"))
+            "ym:explore:dejavu" -> listOf(personalPlaylistShelf(token, "neverHeard", "Дежавю"))
+            "ym:explore:podcasts" -> listOf(personalPlaylistShelf(token, "podcasts", "Подкасты недели"))
             "ym:explore:trends" -> {
                 val block = apiRequest(token, "/landing3/new-releases").obj("result")
                     ?: error("Яндекс не вернул новые релизы.")
