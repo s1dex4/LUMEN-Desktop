@@ -1260,4 +1260,8 @@
     <string name="spotify_library_subtitle">Tus playlists de Spotify</string>
     <string name="spotify_sign_in">Iniciar sesión con Spotify</string>
     <string name="spotify_track_unavailable">No se encontró esa canción en YouTube Music</string>
+    <string name="chinese_simplified">Chino simplificado</string>
+    <string name="chinese_traditional">Chino tradicional</string>
+    <string name="smooth_mode">Modo fluido</string>
+    <string name="smooth_mode_subtitle">Reduce los cortes entre canciones con transiciones suaves.</string>
 </resources>
