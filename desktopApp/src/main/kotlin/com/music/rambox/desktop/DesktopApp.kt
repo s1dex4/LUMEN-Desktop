@@ -618,7 +618,7 @@ fun RamBoxDesktopApp() {
     var playlists by remember { mutableStateOf(persistence.playlists()) }
     var statsRevision by remember { mutableStateOf(0L) }
     var replayPeriod by remember { mutableStateOf(DesktopReplayPeriod.ALL_TIME) }
-    val replayHolder = remember { DesktopAccounts.active()?.name.orEmpty() }
+    val replayHolder = remember { DesktopPersistence().string("yandex_account_name") }
     var replaySummary by remember { mutableStateOf(DesktopListeningStats.summary()) }
     var statsCountedSongs by remember { mutableStateOf<Set<String>>(emptySet()) }
     var playlistTarget by remember { mutableStateOf<Song?>(null) }
@@ -695,18 +695,13 @@ fun RamBoxDesktopApp() {
     var lyricsOrder by remember { mutableStateOf(persistence.lyricsSourceOrder()) }
     var lyricsOn by remember { mutableStateOf(persistence.lyricsEnabledSources()) }
     var fullBleedArtwork by remember { mutableStateOf(persistence.boolean("full_bleed_artwork", false)) }
-    var accounts by remember { mutableStateOf(DesktopAccounts.accounts()) }
-    var activeAccountId by remember { mutableStateOf(DesktopAccounts.activeAccountId()) }
-    var activeProfileId by remember { mutableStateOf(DesktopAccounts.activeProfileId()) }
-    var signInBusy by remember { mutableStateOf<String?>(null) }
-    var signInError by remember { mutableStateOf<String?>(null) }
-    var webSignInJob by remember { mutableStateOf<Job?>(null) }
-    val activeAccount = accounts.firstOrNull { it.accountId == activeAccountId } ?: accounts.firstOrNull()
-    // The account's own library, fetched once a session is in force.
+    var yandexAccountName by remember { mutableStateOf(DesktopPersistence().string("yandex_account_name")) }
+    var yandexConnected by remember { mutableStateOf(false) }
+    var yandexConnectOpen by remember { mutableStateOf(false) }
+    var yandexConnectBusy by remember { mutableStateOf(false) }
+    var yandexConnectError by remember { mutableStateOf<String?>(null) }
+    // The Yandex library is fetched once a valid OAuth token is in force.
     var libraryState by remember { mutableStateOf<UiState<LibraryPage>>(UiState.Loading) }
-    // Whether YouTube is actually accepting the session, which is not the same as having an account
-    // saved.
-    var youtubeSignedIn by remember { mutableStateOf(false) }
     // Set by an edit that the library feed has not caught up with yet.
     var libraryStale by remember { mutableStateOf(false) }
     // Bumped when the session changes underneath, so the loader below re-runs without anything it
@@ -755,17 +750,23 @@ fun RamBoxDesktopApp() {
         libraryState = UiState.Success(page.copy(shelves = shelves.toList()))
     }
 
-    // Whoever was signed in last is signed in again, before anything asks YouTube for something
-    // that depends on it.
+    // Validate the saved Yandex token before asking the catalogue or library for anything.
     LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) { DesktopAccounts.activate() }
+        val account = withContext(Dispatchers.IO) { YandexMusicClient.validateSavedToken() }.getOrNull()
+        yandexConnected = account != null
+        yandexAccountName = account?.displayName.orEmpty()
+        if (account != null) {
+            persistence.saveString("yandex_account_name", account.displayName)
+        } else {
+            libraryState = UiState.Success(LibraryPage(emptyList(), emptyList(), emptyList()))
+        }
         sessionRevision++
     }
     var audioQuality by remember { mutableStateOf(persistence.audioQuality()) }
     var sourceConfigs by remember { mutableStateOf(persistence.sourceConfigs()) }
     var sourceStatus by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    val youtubeSourceEnabled = sourceConfigs.any {
-        it.kind == DesktopSourceKind.YOUTUBE && it.enabled
+    val yandexSourceEnabled = sourceConfigs.any {
+        it.kind == DesktopSourceKind.YANDEX && it.enabled
     }
     val sleepTimerMinutes by DesktopSleepTimer.minutes.collectAsState()
     val sleepAfterTrack by DesktopSleepTimer.afterTrack.collectAsState()
@@ -1428,7 +1429,7 @@ fun RamBoxDesktopApp() {
         val seed = playlistTarget
         // A track from another source cannot go in an account playlist, so the playlist made to
         // hold it is one kept here.
-        if (!DesktopYouTubeAuth.isSignedIn || (seed != null && !DesktopSearchClient.isVideoId(seed.videoId))) {
+        if (!yandexConnected || (seed != null && !DesktopSearchClient.isVideoId(seed.videoId))) {
             playlists = playlists + DesktopPlaylist(title = name, songs = listOfNotNull(seed))
             persistence.savePlaylists(playlists)
             closePlaylistDialogs()
@@ -1483,7 +1484,7 @@ fun RamBoxDesktopApp() {
      * note only for that fallback.
      */
     suspend fun importSpotifyPlaylist(title: String, songs: List<Song>): String? {
-        val signedIn = DesktopYouTubeAuth.isSignedIn
+        val signedIn = yandexConnected
         if (signedIn) {
             val created = DesktopSearchClient.createPlaylist(title, PlaylistPrivacy.PRIVATE, songs.map(Song::videoId))
             created.getOrNull()?.let { playlistId ->
@@ -1912,7 +1913,7 @@ fun RamBoxDesktopApp() {
     }
     // Refetched on opening the page rather than cached for the session: the
     // point of it is that something played elsewhere shows up here.
-    LaunchedEffect(destination, youtubeSignedIn, sessionRevision) {
+    LaunchedEffect(destination, yandexConnected, sessionRevision) {
         if (destination != DesktopDestination.HISTORY || !youtubeSignedIn) return@LaunchedEffect
         DesktopSearchClient.history().onSuccess { remoteHistory = it }
     }
@@ -2373,13 +2374,13 @@ fun RamBoxDesktopApp() {
      * there is no Recently Played to ask for, which is also how the phone has it.
      */
     fun loadHome() {
-        if (!youtubeSourceEnabled) {
+        if (!yandexSourceEnabled) {
             homeState = UiState.Error("YouTube Music is disabled")
             return
         }
         val generation = ++homeGeneration
         val signedIn = DesktopYouTubeAuth.isSignedIn
-        homeIdentity = "$signedIn/${DesktopAccounts.activeAccountId()}"
+        homeIdentity = "$signedIn/$yandexAccountName"
         homeState = UiState.Loading
         homeContinuation = null
         homeSeenTitles.clear()
@@ -3107,8 +3108,7 @@ fun RamBoxDesktopApp() {
                         onOpenLyrics = { overlays.toggleSidePanel(DesktopSidePanel.LYRICS) },
                         onOpenQueue = { overlays.toggleSidePanel(DesktopSidePanel.QUEUE) },
                         sidePanel = overlays.sidePanel,
-                        accountAvatar = activeAccount?.avatar
-                            ?: activeAccount?.profiles?.firstOrNull()?.avatar,
+                        accountAvatar = null,
                         onOpenAccounts = { DesktopTrackLog.log("accounts: opening the switcher"); overlays.accounts = true },
                         canGoBack = navHistory.isNotEmpty(),
                         onBack = ::goBack,
@@ -3225,7 +3225,7 @@ fun RamBoxDesktopApp() {
                             shuffleEnabled = shuffle,
                             autoplayEnabled = DesktopAutoplay.enabled(partyState, autoplay),
                             signedIn = youtubeSignedIn,
-                            accountName = activeAccount?.name?.takeIf(String::isNotBlank),
+                            accountName = yandexAccountName.takeIf(String::isNotBlank),
                             likeStatus = when (current.videoId) {
                                 in likedIds -> LikeStatus.LIKE
                                 in dislikedIds -> LikeStatus.DISLIKE
@@ -3693,7 +3693,7 @@ fun RamBoxDesktopApp() {
                                     sourceStatus = sourceStatus,
                                     onSourceEnabledChange = { config, enabled ->
                                         val next = sourceConfigs.map {
-                                            if (it.id == config.id && it.kind != DesktopSourceKind.YOUTUBE) {
+                                            if (it.id == config.id && it.kind != DesktopSourceKind.YANDEX) {
                                                 it.copy(enabled = enabled)
                                             } else {
                                                 it
