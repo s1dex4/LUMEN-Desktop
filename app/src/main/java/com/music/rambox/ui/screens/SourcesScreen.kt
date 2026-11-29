@@ -1029,7 +1029,7 @@ internal fun SourceEditorAlert(
             else -> config.displayName
         },
         description = if (isYandex) {
-            "Войдите в Яндекс и получите OAuth-токен по официальной инструкции. Скопируйте только значение access_token (после #access_token= и до следующего &). Не отправляйте токен другим людям — он даёт доступ к вашему аккаунту."
+            "Как подключить Яндекс Музыку:\n1. Нажмите «Открыть получение токена» и перейдите на страницу инструмента сообщества.\n2. Войдите в свой аккаунт Яндекса и подтвердите выдачу токена.\n3. Скопируйте access_token, вставьте его в поле ниже, нажмите «Проверить», затем «Сохранить».\n\nВажно: страница получения токена — сторонний инструмент, не сайт Яндекса. Токен даёт доступ к аккаунту. Не отправляйте его никому; в LUMEN он хранится зашифрованным."
         } else {
             stringResource(R.string.addon_url_description)
         },
@@ -1048,9 +1048,9 @@ internal fun SourceEditorAlert(
         onSave = { run(thenSave = true) },
         onRemove = if (isNew || isYandex) null else onDelete,
         onDismiss = onDismiss,
-        helpLabel = if (isYandex) "Как получить токен" else null,
+        helpLabel = if (isYandex) "Открыть получение токена" else null,
         onHelp = if (isYandex) {
-            { uriHandler.openUri("https://yandex.ru/dev/id/doc/ru/tokens/debug-token") }
+            { uriHandler.openUri("https://ym-token.marshal.dev/") }
         } else null,
     )
 }
