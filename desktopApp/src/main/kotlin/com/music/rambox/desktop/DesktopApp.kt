@@ -699,6 +699,8 @@ fun RamBoxDesktopApp() {
     var yandexConnectOpen by remember { mutableStateOf(false) }
     var yandexConnectBusy by remember { mutableStateOf(false) }
     var yandexConnectError by remember { mutableStateOf<String?>(null) }
+    var yandexDeviceAuthorization by remember { mutableStateOf<YandexMusicClient.DeviceAuthorization?>(null) }
+    var yandexDeviceAuthJob by remember { mutableStateOf<Job?>(null) }
     // The Yandex library is fetched once a valid OAuth token is in force.
     var libraryState by remember { mutableStateOf<UiState<LibraryPage>>(UiState.Loading) }
     // Set by an edit that the library feed has not caught up with yet.
@@ -3347,7 +3349,65 @@ fun RamBoxDesktopApp() {
                             accountName = yandexAccountName,
                             busy = yandexConnectBusy,
                             error = yandexConnectError,
+                            deviceAuthorization = yandexDeviceAuthorization,
+                            onStartDeviceAuth = {
+                                yandexDeviceAuthJob?.cancel()
+                                yandexDeviceAuthorization = null
+                                yandexConnectBusy = true
+                                yandexConnectError = null
+                                yandexDeviceAuthJob = scope.launch {
+                                    val authorization = withContext(Dispatchers.IO) {
+                                        YandexMusicClient.requestDeviceAuthorization()
+                                    }.getOrElse { failure ->
+                                        yandexConnectError = failure.message ?: "Не удалось запросить код Яндекса."
+                                        yandexConnectBusy = false
+                                        return@launch
+                                    }
+                                    yandexDeviceAuthorization = authorization
+                                    val deadline = System.currentTimeMillis() + authorization.expiresInSeconds * 1_000L
+                                    var connectedAccount: YandexMusicClient.Account? = null
+                                    var pollInterval = authorization.intervalSeconds.coerceAtLeast(2)
+                                    while (isActive && System.currentTimeMillis() < deadline) {
+                                        delay(pollInterval * 1_000L)
+                                        val result = withContext(Dispatchers.IO) {
+                                            YandexMusicClient.pollDeviceAuthorization(authorization.deviceCode)
+                                        }
+                                        val failure = result.exceptionOrNull()
+                                        if (failure != null) {
+                                            yandexConnectError = failure.message ?: "Яндекс не подтвердил вход."
+                                            break
+                                        }
+                                        connectedAccount = result.getOrNull()
+                                        if (connectedAccount != null) break
+                                    }
+                                    val account = connectedAccount
+                                    if (account != null && isActive) {
+                                        yandexConnected = true
+                                        yandexAccountName = account.displayName
+                                        persistence.saveString("yandex_account_name", account.displayName)
+                                        likedIds = emptySet()
+                                        withContext(Dispatchers.IO) { persistence.saveLikedIds(emptySet()) }
+                                        yandexConnectOpen = false
+                                        yandexDeviceAuthorization = null
+                                        sessionRevision++
+                                    } else if (isActive && yandexConnectError == null) {
+                                        yandexConnectError = "Срок действия кода закончился. Получи новый код и повтори вход."
+                                    }
+                                    yandexConnectBusy = false
+                                    yandexDeviceAuthJob = null
+                                }
+                            },
+                            onOpenVerification = { url ->
+                                DesktopExternalLinks.open(url).onFailure { failure ->
+                                    yandexConnectError = failure.message ?: "Не удалось открыть страницу Яндекса."
+                                }
+                            },
+                            onCopyUserCode = { code ->
+                                DesktopExternalLinks.copy(code)
+                            },
                             onConnect = { token ->
+                                yandexDeviceAuthJob?.cancel()
+                                yandexDeviceAuthorization = null
                                 scope.launch {
                                     yandexConnectBusy = true
                                     yandexConnectError = null
@@ -3367,6 +3427,9 @@ fun RamBoxDesktopApp() {
                                 }
                             },
                             onDisconnect = {
+                                yandexDeviceAuthJob?.cancel()
+                                yandexDeviceAuthJob = null
+                                yandexDeviceAuthorization = null
                                 YandexMusicClient.disconnect()
                                 yandexConnected = false
                                 yandexAccountName = ""
@@ -3378,14 +3441,15 @@ fun RamBoxDesktopApp() {
                                 sessionRevision++
                             },
                             onDismiss = {
-                                if (!yandexConnectBusy) {
-                                    yandexConnectOpen = false
-                                    yandexConnectError = null
-                                }
+                                yandexDeviceAuthJob?.cancel()
+                                yandexDeviceAuthJob = null
+                                yandexConnectBusy = false
+                                yandexDeviceAuthorization = null
+                                yandexConnectOpen = false
+                                yandexConnectError = null
                             },
                         )
                     }
-
                     if (overlays.playlistDialog || playlistTarget != null) {
                         DesktopPlaylistDialog(
                             song = playlistTarget,
