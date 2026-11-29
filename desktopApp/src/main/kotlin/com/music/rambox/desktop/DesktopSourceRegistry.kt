@@ -125,7 +125,7 @@ internal object DesktopSourceRegistry {
      * Yandex Music match for an addon, module or JioSaavn row. Android's
      * `TrackAnalyzer.analysisUriFor` does the same.
      */
-    suspend fun youTubeIdentity(song: Song): Song? =
+    suspend fun yandexIdentity(song: Song): Song? =
         if (hasYandexOriginal(song)) song else yandexMatches(song).firstOrNull()
 
     /**
