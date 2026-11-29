@@ -345,6 +345,11 @@ object AppSettings {
     /** Keep playing similar music once the queue runs out. */
     val autoplay = MutableStateFlow(true)
 
+    /** Yandex Music My Wave preferences; values mirror the Rotor API. */
+    val yandexWaveMoodEnergy = MutableStateFlow("all")
+    val yandexWaveDiversity = MutableStateFlow("default")
+    val yandexWaveLanguage = MutableStateFlow("any")
+
     /** Whether the queue is held in shuffled order (Mix button). */
     val shuffleEnabled = MutableStateFlow(false)
 
@@ -821,6 +826,9 @@ object AppSettings {
             ThemeMode.valueOf(prefs.getString(KEY_THEME, null) ?: "DARK")
         }.getOrDefault(ThemeMode.DARK)
         autoplay.value = prefs.getBoolean(KEY_AUTOPLAY, true)
+        yandexWaveMoodEnergy.value = prefs.getString(KEY_YANDEX_WAVE_MOOD, "all") ?: "all"
+        yandexWaveDiversity.value = prefs.getString(KEY_YANDEX_WAVE_DIVERSITY, "default") ?: "default"
+        yandexWaveLanguage.value = prefs.getString(KEY_YANDEX_WAVE_LANGUAGE, "any") ?: "any"
         shuffleEnabled.value = prefs.getBoolean(KEY_SHUFFLE_ENABLED, false)
         repeatMode.value = prefs.getInt(KEY_REPEAT_MODE, Player.REPEAT_MODE_OFF)
         showNerdStats.value = prefs.getBoolean(KEY_NERD_STATS, false)
@@ -1032,6 +1040,17 @@ object AppSettings {
     fun setAutoplay(value: Boolean) {
         autoplay.value = value
         prefs.edit().putBoolean(KEY_AUTOPLAY, value).apply()
+    }
+
+    fun setYandexWaveSettings(moodEnergy: String, diversity: String, language: String) {
+        yandexWaveMoodEnergy.value = moodEnergy
+        yandexWaveDiversity.value = diversity
+        yandexWaveLanguage.value = language
+        prefs.edit()
+            .putString(KEY_YANDEX_WAVE_MOOD, moodEnergy)
+            .putString(KEY_YANDEX_WAVE_DIVERSITY, diversity)
+            .putString(KEY_YANDEX_WAVE_LANGUAGE, language)
+            .apply()
     }
 
     fun setShuffleEnabled(value: Boolean) {
@@ -1965,6 +1984,9 @@ object AppSettings {
     private const val KEY_SPEED = "playback_speed"
     private const val KEY_THEME = "theme_mode"
     private const val KEY_AUTOPLAY = "autoplay"
+    private const val KEY_YANDEX_WAVE_MOOD = "yandex_wave_mood_energy"
+    private const val KEY_YANDEX_WAVE_DIVERSITY = "yandex_wave_diversity"
+    private const val KEY_YANDEX_WAVE_LANGUAGE = "yandex_wave_language"
     private const val KEY_SHUFFLE_ENABLED = "shuffle_enabled"
     private const val KEY_REPEAT_MODE = "repeat_mode"
     private const val KEY_NERD_STATS = "show_nerd_stats"
