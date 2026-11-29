@@ -114,15 +114,24 @@ class DesktopPersistence {
         } else {
             legacy
         }
-        val stored = raw?.let {
+        // Translate old installations in place: the former built-in YouTube entry becomes
+        // the non-removable Yandex catalogue source, while user-added add-ons are preserved.
+        val migratedRaw = raw?.replace("\"YOUTUBE\"", "\"YANDEX\"")
+        val stored = migratedRaw?.let {
             runCatching { sourceJson.decodeFromString<List<DesktopSourceConfig>>(it) }.getOrNull()
+        }?.map { config ->
+            if (config.id == "youtube" && config.kind == DesktopSourceKind.YANDEX) {
+                config.copy(id = "yandex", label = "")
+            } else {
+                config
+            }
         }
         // Something is stored and could not be read.
         if ((raw != null || protected != null) && stored == null) {
             DesktopTrackLog.log("stored sources could not be read; leaving them untouched")
             return listOf(
                 DesktopSourceConfig("jiosaavn", DesktopSourceKind.JIOSAAVN, enabled = sourceEnabled("jiosaavn")),
-                DesktopSourceConfig("youtube", DesktopSourceKind.YOUTUBE),
+                DesktopSourceConfig("yandex", DesktopSourceKind.YANDEX),
             )
         }
         // A build-seeded module index is no longer carried, and the one this app used to ship has
@@ -139,15 +148,15 @@ class DesktopPersistence {
                     ),
                 )
             }
-            if (none { it.kind == DesktopSourceKind.YOUTUBE }) {
-                add(DesktopSourceConfig("youtube", DesktopSourceKind.YOUTUBE))
+            if (none { it.kind == DesktopSourceKind.YANDEX }) {
+                add(DesktopSourceConfig("yandex", DesktopSourceKind.YANDEX))
             }
         }
 
-        // YouTube remains the non-removable catalogue fallback, matching the Android source
-        // registry.
+        // Yandex is the primary built-in catalogue. It cannot be switched off because no
+        // replacement catalogue exists until the listener connects an account.
         val normalized = withBuiltIns.map {
-            if (it.kind == DesktopSourceKind.YOUTUBE && !it.enabled) it.copy(enabled = true) else it
+            if (it.kind == DesktopSourceKind.YANDEX && !it.enabled) it.copy(enabled = true) else it
         }.inSourceOrder()
         if (stored == null || normalized != stored || (DesktopPlatform.isWindows && protected == null)) {
             saveSourceConfigs(normalized)

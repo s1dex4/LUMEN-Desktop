@@ -17,7 +17,6 @@ import com.music.rambox.ui.components.trackColumnWidth
 import com.music.rambox.ui.replay.ReplayCreditCard
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
-import com.music.rambox.data.YtMusicRepository
 import com.music.rambox.data.model.EntityType
 import com.music.rambox.data.model.SearchHistoryEntity
 import com.music.rambox.ui.LocalPullToRefreshEnabled
@@ -515,7 +514,7 @@ fun RamBoxDesktopApp() {
             title = { Text(DesktopStrings["d_update_available", "Update available"]) },
             text = {
                 Text(
-                    "RamBox ${update.version} is out — you have ${DesktopUpdateChecker.currentVersion}." +
+                    "LUMEN ${update.version} is out — you have ${DesktopUpdateChecker.currentVersion}." +
                         (update.notes?.takeIf { it.isNotBlank() }?.let { "\n\n${it.take(600)}" } ?: ""),
                 )
             },
@@ -536,7 +535,7 @@ fun RamBoxDesktopApp() {
     var query by remember { mutableStateOf("") }
     var searchFilter by remember { mutableStateOf(SearchFilter.ALL) }
     var searchRows by remember { mutableStateOf<List<SearchResult>>(emptyList()) }
-    // What has been searched before, and what YouTube thinks is being typed.
+    // What has been searched before, and what the catalogue thinks is being typed.
     val searchHistory by DesktopSearchHistory.recent.collectAsState()
     // Whether anything has been searched for since the field was last emptied: until then the
     // page shows recent searches rather than a result set.
@@ -618,7 +617,7 @@ fun RamBoxDesktopApp() {
     var playlists by remember { mutableStateOf(persistence.playlists()) }
     var statsRevision by remember { mutableStateOf(0L) }
     var replayPeriod by remember { mutableStateOf(DesktopReplayPeriod.ALL_TIME) }
-    val replayHolder = remember { DesktopAccounts.active()?.name.orEmpty() }
+    val replayHolder = remember { DesktopPersistence().string("yandex_account_name") }
     var replaySummary by remember { mutableStateOf(DesktopListeningStats.summary()) }
     var statsCountedSongs by remember { mutableStateOf<Set<String>>(emptySet()) }
     var playlistTarget by remember { mutableStateOf<Song?>(null) }
@@ -695,18 +694,13 @@ fun RamBoxDesktopApp() {
     var lyricsOrder by remember { mutableStateOf(persistence.lyricsSourceOrder()) }
     var lyricsOn by remember { mutableStateOf(persistence.lyricsEnabledSources()) }
     var fullBleedArtwork by remember { mutableStateOf(persistence.boolean("full_bleed_artwork", false)) }
-    var accounts by remember { mutableStateOf(DesktopAccounts.accounts()) }
-    var activeAccountId by remember { mutableStateOf(DesktopAccounts.activeAccountId()) }
-    var activeProfileId by remember { mutableStateOf(DesktopAccounts.activeProfileId()) }
-    var signInBusy by remember { mutableStateOf<String?>(null) }
-    var signInError by remember { mutableStateOf<String?>(null) }
-    var webSignInJob by remember { mutableStateOf<Job?>(null) }
-    val activeAccount = accounts.firstOrNull { it.accountId == activeAccountId } ?: accounts.firstOrNull()
-    // The account's own library, fetched once a session is in force.
+    var yandexAccountName by remember { mutableStateOf(DesktopPersistence().string("yandex_account_name")) }
+    var yandexConnected by remember { mutableStateOf(false) }
+    var yandexConnectOpen by remember { mutableStateOf(false) }
+    var yandexConnectBusy by remember { mutableStateOf(false) }
+    var yandexConnectError by remember { mutableStateOf<String?>(null) }
+    // The Yandex library is fetched once a valid OAuth token is in force.
     var libraryState by remember { mutableStateOf<UiState<LibraryPage>>(UiState.Loading) }
-    // Whether YouTube is actually accepting the session, which is not the same as having an account
-    // saved.
-    var youtubeSignedIn by remember { mutableStateOf(false) }
     // Set by an edit that the library feed has not caught up with yet.
     var libraryStale by remember { mutableStateOf(false) }
     // Bumped when the session changes underneath, so the loader below re-runs without anything it
@@ -723,7 +717,7 @@ fun RamBoxDesktopApp() {
     }
     // The add-to-playlist dialog intentionally keeps only playlists owned by the account. The
     // sidebar is a library browser instead, so it shows the complete paged shelf: owned, saved,
-    // and YouTube's built-in playlists such as Liked Music.
+    // and the catalogue's built-in playlists such as Liked Music.
     val sidebarAccountPlaylists = remember(libraryState) {
         (libraryState as? UiState.Success)?.data?.shelves
             ?.firstOrNull { it.title == PLAYLISTS_SHELF }
@@ -755,17 +749,23 @@ fun RamBoxDesktopApp() {
         libraryState = UiState.Success(page.copy(shelves = shelves.toList()))
     }
 
-    // Whoever was signed in last is signed in again, before anything asks YouTube for something
-    // that depends on it.
+    // Validate the saved Yandex token before asking the catalogue or library for anything.
     LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) { DesktopAccounts.activate() }
+        val account = withContext(Dispatchers.IO) { YandexMusicClient.validateSavedToken() }.getOrNull()
+        yandexConnected = account != null
+        yandexAccountName = account?.displayName.orEmpty()
+        if (account != null) {
+            persistence.saveString("yandex_account_name", account.displayName)
+        } else {
+            libraryState = UiState.Success(LibraryPage(emptyList(), emptyList(), emptyList()))
+        }
         sessionRevision++
     }
     var audioQuality by remember { mutableStateOf(persistence.audioQuality()) }
     var sourceConfigs by remember { mutableStateOf(persistence.sourceConfigs()) }
     var sourceStatus by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    val youtubeSourceEnabled = sourceConfigs.any {
-        it.kind == DesktopSourceKind.YOUTUBE && it.enabled
+    val yandexSourceEnabled = sourceConfigs.any {
+        it.kind == DesktopSourceKind.YANDEX && it.enabled
     }
     val sleepTimerMinutes by DesktopSleepTimer.minutes.collectAsState()
     val sleepAfterTrack by DesktopSleepTimer.afterTrack.collectAsState()
@@ -889,36 +889,6 @@ fun RamBoxDesktopApp() {
         }
     }
 
-    /** Takes a captured cookie all the way to a saved account. */
-    suspend fun signIn(cookie: String, label: String, sourceProfile: String? = null) {
-        signInError = null
-        signInBusy = label
-        try {
-            val scope = withContext(Dispatchers.IO) { DesktopYouTubeSession.adoptSessionScope(cookie) }
-            if (scope == null) {
-                signInError = "$label is not signed in to YouTube Music."
-                return
-            }
-            DesktopYouTubeAuth.adopt(scope)
-            // Asked with the session in force, so they describe the account that was just captured
-            // rather than nobody in particular.
-            val details = DesktopSearchClient.accountMenu().getOrNull()?.let(DesktopAccountParser::account)
-            val channels = DesktopSearchClient.accountsList().getOrNull()
-                ?.let(DesktopAccountParser::channels)
-                .orEmpty()
-            // Off the UI thread: saving reaches the platform keyring over D-Bus, and a blocking
-            // call to another process is not something to do on the thread that is drawing.
-            withContext(Dispatchers.IO) { DesktopAccounts.save(cookie, scope, details, channels, sourceProfile) }
-            accounts = withContext(Dispatchers.IO) { DesktopAccounts.accounts() }
-            activeAccountId = DesktopAccounts.activeAccountId()
-            activeProfileId = DesktopAccounts.activeProfileId()
-            overlays.signIn = false
-            overlays.accounts = false
-        } finally {
-            signInBusy = null
-        }
-    }
-
     fun playSongs(songs: List<Song>, startIndex: Int = 0, source: DesktopQueueSource? = null) {
         // A Spotify playlist's rows still being matched to YouTube Music, or with no match, have
         // nothing to play: they stay out of the queue, and the pick moves to the next playable row.
@@ -986,7 +956,7 @@ fun RamBoxDesktopApp() {
         persistence.saveDislikedIds(dislikedIds)
         scope.launch {
             DesktopSearchClient.rate(song.videoId, status)
-                .onFailure { DesktopTrackLog.log("youtube: rating ${song.videoId} failed: ${it.message}") }
+                .onFailure { DesktopTrackLog.log("yandex: rating ${song.videoId} failed: ${it.message}") }
         }
     }
 
@@ -1032,7 +1002,7 @@ fun RamBoxDesktopApp() {
     /** Puts a track at the end of what the listener queued — not the end of the queue. */
     fun addToQueue(song: Song) = enqueue(song, next = false)
 
-    /** Starts the station YouTube Music builds around one track. */
+    /** Starts My Wave around the selected track. */
     fun startRadio(song: Song) {
         if (partyTrackChangeBlocked()) return
         val seed = canonicalSong(song).copy(radioName = song.title)
@@ -1146,9 +1116,9 @@ fun RamBoxDesktopApp() {
 
     fun openAlbum(browseId: String) = openCollection(browseId)
 
-    /** Copies the track's YouTube Music link. */
+    /** Copies the track's Yandex Music link. */
     fun shareSong(song: Song) {
-        DesktopExternalLinks.copy("https://music.youtube.com/watch?v=${song.videoId}")
+        DesktopExternalLinks.copy("https://music.yandex.ru/track/" + song.videoId.removePrefix("yandex:").substringBefore(":"))
         DesktopTrackLog.log("copied a link to '${song.title}'")
     }
 
@@ -1158,10 +1128,10 @@ fun RamBoxDesktopApp() {
      * only: an artist's is a channel link, not a release.
      */
     fun shareCollection(collection: DesktopCollection) {
-        val id = collection.browseId
+        val id = collection.browseId.removePrefix("yandex:").substringAfter(':')
         val url = when (collection.type) {
-            BrowseType.PLAYLIST -> "https://music.youtube.com/playlist?list=${id.removePrefix("VL")}"
-            BrowseType.ALBUM -> "https://music.youtube.com/browse/$id"
+            BrowseType.PLAYLIST -> "https://music.yandex.ru/playlists/$id"
+            BrowseType.ALBUM -> "https://music.yandex.ru/album/$id"
             else -> return
         }
         DesktopExternalLinks.copy(url)
@@ -1428,7 +1398,7 @@ fun RamBoxDesktopApp() {
         val seed = playlistTarget
         // A track from another source cannot go in an account playlist, so the playlist made to
         // hold it is one kept here.
-        if (!DesktopYouTubeAuth.isSignedIn || (seed != null && !DesktopSearchClient.isVideoId(seed.videoId))) {
+        if (!yandexConnected || (seed != null && !DesktopSearchClient.isVideoId(seed.videoId))) {
             playlists = playlists + DesktopPlaylist(title = name, songs = listOfNotNull(seed))
             persistence.savePlaylists(playlists)
             closePlaylistDialogs()
@@ -1483,7 +1453,7 @@ fun RamBoxDesktopApp() {
      * note only for that fallback.
      */
     suspend fun importSpotifyPlaylist(title: String, songs: List<Song>): String? {
-        val signedIn = DesktopYouTubeAuth.isSignedIn
+        val signedIn = yandexConnected
         if (signedIn) {
             val created = DesktopSearchClient.createPlaylist(title, PlaylistPrivacy.PRIVATE, songs.map(Song::videoId))
             created.getOrNull()?.let { playlistId ->
@@ -1912,8 +1882,8 @@ fun RamBoxDesktopApp() {
     }
     // Refetched on opening the page rather than cached for the session: the
     // point of it is that something played elsewhere shows up here.
-    LaunchedEffect(destination, youtubeSignedIn, sessionRevision) {
-        if (destination != DesktopDestination.HISTORY || !youtubeSignedIn) return@LaunchedEffect
+    LaunchedEffect(destination, yandexConnected, sessionRevision) {
+        if (destination != DesktopDestination.HISTORY) return@LaunchedEffect
         DesktopSearchClient.history().onSuccess { remoteHistory = it }
     }
     LaunchedEffect(selectedSong?.videoId, overlays.nowPlaying) {
@@ -1997,7 +1967,7 @@ fun RamBoxDesktopApp() {
      * Android opens the same `SongActionsSheet` from every one of them.
      */
     fun songActionsFor(song: Song) = DesktopSongActions(
-        signedIn = youtubeSignedIn,
+        signedIn = yandexConnected,
         disliked = song.videoId in dislikedIds,
         downloaded = downloads.any { it.videoId == song.videoId },
         downloadInProgress = song.videoId in downloadInProgress,
@@ -2163,7 +2133,7 @@ fun RamBoxDesktopApp() {
         searchError = null
         scope.launch {
             try {
-                DesktopMusicSources.search(query, searchFilter).fold(
+                DesktopSearchClient.search(query, searchFilter).fold(
                     onSuccess = { rows ->
                         searchRows = rows
                         if (typedHit == null) {
@@ -2373,55 +2343,37 @@ fun RamBoxDesktopApp() {
      * there is no Recently Played to ask for, which is also how the phone has it.
      */
     fun loadHome() {
-        if (!youtubeSourceEnabled) {
-            homeState = UiState.Error("YouTube Music is disabled")
+        if (!yandexSourceEnabled || !yandexConnected) {
+            homeState = UiState.Error("Подключи Яндекс Музыку в настройках LUMEN")
+            homeRecentsLoading = false
             return
         }
         val generation = ++homeGeneration
-        val signedIn = DesktopYouTubeAuth.isSignedIn
-        homeIdentity = "$signedIn/${DesktopAccounts.activeAccountId()}"
+        homeIdentity = "$yandexConnected/$yandexAccountName"
         homeState = UiState.Loading
         homeContinuation = null
         homeSeenTitles.clear()
         homeLoadingMore = false
-        homeRecentsLoading = signedIn
+        homeRecentsLoading = false
         scope.launch {
-            launch {
-                DesktopSearchClient.home().fold(
-                    onSuccess = { feed ->
-                        if (generation != homeGeneration) return@fold
-                        homeContinuation = feed.continuation
-                        publishHomeShelves(feed.shelves)
-                    },
-                    onFailure = {
-                        if (generation == homeGeneration && homeState !is UiState.Success) {
-                            homeState = UiState.Error(it.message ?: "Could not load Home")
-                        }
-                    },
-                )
-            }
-            if (signedIn) {
-                launch {
-                    YtMusicRepository.homeRecentlyPlayed()
-                        .onSuccess { shelf ->
-                            if (generation != homeGeneration) return@onSuccess
-                            homeRecentsLoading = false
-                            shelf?.let { publishHomeShelves(listOf(it), prepend = true) }
-                        }
-                        .onFailure { if (generation == homeGeneration) homeRecentsLoading = false }
-                }
-            }
-            DesktopSearchClient.HOME_SUPPLEMENT_BROWSE_IDS.forEach { browseId ->
-                launch {
-                    DesktopSearchClient.homeSupplement(browseId).onSuccess { shelves ->
-                        if (generation == homeGeneration) publishHomeShelves(shelves)
+            DesktopSearchClient.home().fold(
+                onSuccess = { feed ->
+                    if (generation != homeGeneration) return@fold
+                    homeContinuation = feed.continuation
+                    publishHomeShelves(feed.shelves)
+                    if (feed.shelves.isEmpty()) {
+                        homeState = UiState.Error("Яндекс Музыка не вернула треки для Моей волны")
                     }
-                }
-            }
+                },
+                onFailure = {
+                    if (generation == homeGeneration) {
+                        homeState = UiState.Error(it.message ?: "Не удалось загрузить Мою волну")
+                    }
+                },
+            )
         }
     }
 
-    /** The next page of the core feed, as the list nears its end; a no-op once it has run dry. */
     fun loadMoreHome() {
         val token = homeContinuation ?: return
         if (homeLoadingMore || homeState !is UiState.Success) return
@@ -2519,10 +2471,9 @@ fun RamBoxDesktopApp() {
         loadHome()
     }
 
-    // The feed is the account's: signing in, out or across to another channel is a different Home,
-    // and Recently Played only exists with an account behind it.
-    LaunchedEffect(youtubeSignedIn, activeAccountId) {
-        val identity = "${DesktopYouTubeAuth.isSignedIn}/${DesktopAccounts.activeAccountId()}"
+    // A changed Yandex account means a different personalized feed.
+    LaunchedEffect(yandexConnected, yandexAccountName) {
+        val identity = "$yandexConnected/$yandexAccountName"
         if (homeIdentity != null && identity != homeIdentity) loadHome()
     }
 
@@ -2561,8 +2512,8 @@ fun RamBoxDesktopApp() {
     }
 
     suspend fun loadExplore() {
-        if (!youtubeSourceEnabled) {
-            exploreState = UiState.Error("YouTube Music is disabled")
+        if (!yandexSourceEnabled) {
+            exploreState = UiState.Error("Подключи Яндекс Музыку в настройках LUMEN")
             return
         }
         exploreState = UiState.Loading
@@ -2717,56 +2668,30 @@ fun RamBoxDesktopApp() {
         }
     }
 
-    /**
-     * The account's library, re-read whenever the session behind it changes — signing in, switching
-     * channel, signing out.
-     */
-    LaunchedEffect(activeAccountId, activeProfileId, sessionRevision) {
-        youtubeSignedIn = DesktopYouTubeAuth.isSignedIn
-        if (!DesktopYouTubeAuth.isSignedIn) {
+    /** Load liked tracks and saved Yandex playlists after account changes. */
+    LaunchedEffect(yandexConnected, sessionRevision) {
+        val connectedNow = withContext(Dispatchers.IO) { YandexMusicClient.isConnected() }
+        yandexConnected = connectedNow
+        if (!connectedNow) {
             libraryState = UiState.Success(LibraryPage(emptyList(), emptyList(), emptyList()))
             return@LaunchedEffect
         }
         libraryState = UiState.Loading
         DesktopSearchClient.library().fold(
             onSuccess = { page ->
-                // The continuation is a job to run, not page state — it is consumed below.
-                libraryState = UiState.Success(page.copy(likedContinuation = null))
+                libraryState = UiState.Success(page)
                 DesktopTrackLog.log(
-                    "library: ${page.likedSongs.size} liked, ${page.librarySongs.size} added, " +
-                        "shelves ${page.shelves.joinToString { "${it.title}=${it.items.size}" }}",
+                    "library: \${page.likedSongs.size} liked, \${page.librarySongs.size} added, " +
+                        "shelves \${page.shelves.joinToString { "\${it.title}=\${it.items.size}" }}",
                 )
-                val fromAccount = page.likedSongs.mapTo(HashSet(), Song::videoId)
-                if (!likedIds.containsAll(fromAccount)) {
-                    likedIds = likedIds + fromAccount
-                    // Off the drawing thread: an account with a long Liked Music writes a few tens
-                    // of kilobytes through the preference store, and that is a disk flush.
-                    withContext(Dispatchers.IO) { persistence.saveLikedIds(likedIds) }
-                }
-                // Liked Music is published to the tab a page budget deep; the rest is followed here
-                // for its ids alone, so a liked track past the budget still reads as liked.
-                // Tied to the account it was fetched for: the liked set is one shared map, and a
-                // sync still running after a switch would seed it with a stranger's likes.
-                val syncingFor = activeAccountId
-                page.likedContinuation?.let { token ->
-                    likedSyncJob?.cancel()
-                    likedSyncJob = scope.launch {
-                        val extra = HashSet<String>()
-                        DesktopSearchClient.syncLikedIds(token, onIds = { ids -> extra += ids })
-                        if (syncingFor != DesktopAccounts.activeAccountId()) return@launch
-                        if (!likedIds.containsAll(extra)) {
-                            likedIds = likedIds + extra
-                            withContext(Dispatchers.IO) { persistence.saveLikedIds(likedIds) }
-                            DesktopTrackLog.log("library: liked sync added ${extra.size} ids past the first pages")
-                        }
-                    }
-                }
+                likedIds = page.likedSongs.mapTo(HashSet(), Song::videoId)
+                withContext(Dispatchers.IO) { persistence.saveLikedIds(likedIds) }
             },
-            onFailure = { libraryState = UiState.Error(it.message ?: "Could not load your library") },
+            onFailure = {
+                libraryState = UiState.Error(it.message ?: "Не удалось загрузить медиатеку Яндекс Музыки")
+            },
         )
-        // A session refused mid-flight is dropped by the request itself, so the answer to "are we
-        // signed in" is only settled once the call is over.
-        youtubeSignedIn = DesktopYouTubeAuth.isSignedIn
+        yandexConnected = withContext(Dispatchers.IO) { YandexMusicClient.isConnected() }
     }
 
     fun here() = DesktopNavEntry(
@@ -2848,7 +2773,7 @@ fun RamBoxDesktopApp() {
 
     /** The song menu's verbs for [song], as the player sheet offers them. */
     fun playerSongActions(song: Song) = DesktopSongActions(
-        signedIn = youtubeSignedIn,
+        signedIn = yandexConnected,
         disliked = song.videoId in dislikedIds,
         downloaded = downloads.any { it.videoId == song.videoId },
         downloadInProgress = song.videoId in downloadInProgress,
@@ -3107,9 +3032,8 @@ fun RamBoxDesktopApp() {
                         onOpenLyrics = { overlays.toggleSidePanel(DesktopSidePanel.LYRICS) },
                         onOpenQueue = { overlays.toggleSidePanel(DesktopSidePanel.QUEUE) },
                         sidePanel = overlays.sidePanel,
-                        accountAvatar = activeAccount?.avatar
-                            ?: activeAccount?.profiles?.firstOrNull()?.avatar,
-                        onOpenAccounts = { DesktopTrackLog.log("accounts: opening the switcher"); overlays.accounts = true },
+                        accountAvatar = null,
+                        onOpenAccounts = { yandexConnectOpen = true },
                         canGoBack = navHistory.isNotEmpty(),
                         onBack = ::goBack,
                     )
@@ -3224,8 +3148,8 @@ fun RamBoxDesktopApp() {
                             },
                             shuffleEnabled = shuffle,
                             autoplayEnabled = DesktopAutoplay.enabled(partyState, autoplay),
-                            signedIn = youtubeSignedIn,
-                            accountName = activeAccount?.name?.takeIf(String::isNotBlank),
+                            signedIn = yandexConnected,
+                            accountName = yandexAccountName.takeIf(String::isNotBlank),
                             likeStatus = when (current.videoId) {
                                 in likedIds -> LikeStatus.LIKE
                                 in dislikedIds -> LikeStatus.DISLIKE
@@ -3277,7 +3201,10 @@ fun RamBoxDesktopApp() {
                                     openArtist(id, name)
                                 } else {
                                     scope.launch {
-                                        YtMusicRepository.findArtistPageId(name).getOrNull()
+                                        DesktopSearchClient.search(name, SearchFilter.ARTISTS).getOrNull()
+                                            ?.mapNotNull { (it as? SearchResult.Browse)?.item }
+                                            ?.firstOrNull()
+                                            ?.browseId
                                             ?.let { found -> openArtist(found, name) }
                                     }
                                 }
@@ -3318,19 +3245,8 @@ fun RamBoxDesktopApp() {
                                     liked = current.videoId in likedIds,
                                     actions = playerSongActions(current),
                                     onToggleLike = { toggleLike(current) },
-                                    onRevertToOriginal = {
-                                        DesktopOriginalVersion.pin(current.videoId)
-                                        playbackEngine.reloadCurrent()
-                                    }.takeIf {
-                                        playback.streamSourceId != null &&
-                                            playback.streamSourceId != "youtube" &&
-                                            DesktopMusicSources.hasYouTubeOriginal(current) &&
-                                            !DesktopOriginalVersion.isPinned(current.videoId)
-                                    },
-                                    onUpgradeQuality = {
-                                        DesktopOriginalVersion.clear(current.videoId)
-                                        playbackEngine.reloadCurrent(forceSourceRefresh = true)
-                                    }.takeIf { DesktopOriginalVersion.isPinned(current.videoId) },
+                                    onRevertToOriginal = null,
+                                    onUpgradeQuality = null,
                                     onDismiss = { playerMenuOpen = false },
                                 )
                             }
@@ -3356,99 +3272,65 @@ fun RamBoxDesktopApp() {
                             )
                         }
                     }
-                    if (overlays.accounts) {
-                        DesktopAccountSelector(
-                            accounts = accounts,
-                            activeAccountId = activeAccountId,
-                            activeProfileId = activeProfileId,
-                            busy = signInBusy != null,
-                            onSelect = { account, profile ->
-                                DesktopAccounts.select(account.accountId, profile.profileId)
-                                activeAccountId = account.accountId
-                                activeProfileId = profile.profileId
-                            },
-                            onAddAccount = { overlays.accounts = false; overlays.signIn = true },
-                            onRemoveAccount = { account ->
-                                scope.launch {
-                                    accounts = withContext(Dispatchers.IO) {
-                                        DesktopAccounts.remove(account.accountId)
-                                        DesktopAccounts.accounts()
-                                    }
-                                    activeAccountId = DesktopAccounts.activeAccountId()
-                                    activeProfileId = DesktopAccounts.activeProfileId()
-                                }
-                            },
-                            onOpenSettings = { overlays.accounts = false; openSettings() },
-                            onDismiss = { overlays.accounts = false },
-                        )
-                    }
-
                     if (spotifyImportOpen) {
                         DesktopSpotifyImportDialog(
-                            signedIn = youtubeSignedIn,
+                            signedIn = yandexConnected,
                             onImported = ::importSpotifyPlaylist,
                             onDismiss = { spotifyImportOpen = false },
                         )
                     }
 
-                    if (overlays.signIn) {
-                        DesktopSignInDialog(
-                            busy = signInBusy,
-                            error = signInError,
-                            webSignIn = DesktopWebSignIn.available,
-                            onWebSignIn = {
-                                webSignInJob?.cancel()
-                                webSignInJob = scope.launch {
-                                    signInError = null
-                                    signInBusy = WEB_SIGN_IN
-                                    try {
-                                        val cookie = DesktopWebSignIn.captureYouTube()
-                                        signIn(cookie, WEB_SIGN_IN)
-                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                        throw cancelled
-                                    } catch (failure: Exception) {
-                                        DesktopTrackLog.log("sign-in: YouTube Music failed: ${failure.message}")
-                                        signInError = failure.message ?: "Could not complete the sign-in."
-                                    } finally {
-                                        signInBusy = null
-                                        webSignInJob = null
+                    if (yandexConnectOpen) {
+                        DesktopYandexConnectDialog(
+                            connected = yandexConnected,
+                            accountName = yandexAccountName,
+                            busy = yandexConnectBusy,
+                            error = yandexConnectError,
+                            onConnect = { token ->
+                                scope.launch {
+                                    yandexConnectBusy = true
+                                    yandexConnectError = null
+                                    val result = withContext(Dispatchers.IO) { YandexMusicClient.connect(token) }
+                                    result.onSuccess { account ->
+                                        yandexConnected = true
+                                        yandexAccountName = account.displayName
+                                        persistence.saveString("yandex_account_name", account.displayName)
+                                        likedIds = emptySet()
+                                        withContext(Dispatchers.IO) { persistence.saveLikedIds(emptySet()) }
+                                        yandexConnectOpen = false
+                                        sessionRevision++
+                                    }.onFailure { failure ->
+                                        yandexConnectError = failure.message ?: "Не удалось подключить Яндекс Музыку."
                                     }
+                                    yandexConnectBusy = false
                                 }
                             },
-                            onImport = { profile ->
-                                scope.launch {
-                                    when (val found = withContext(Dispatchers.IO) { DesktopBrowserCookies.read(profile) }) {
-                                        is DesktopBrowserCookies.Result.Session ->
-                            signIn(found.cookie, profile.label, profile.database.toString())
-                                        DesktopBrowserCookies.Result.SignedOut ->
-                                            signInError = "${profile.label} is not signed in."
-                                        is DesktopBrowserCookies.Result.Unavailable ->
-                                            signInError = "${profile.label}: ${found.reason}."
-                                    }
-                                }
-                            },
-                            onPaste = { pasted ->
-                                scope.launch {
-                                    if (!DesktopBrowserCookies.hasSigningSecret(pasted)) {
-                                        signInError = "That cookie has no signing secret in it — copy the whole header."
-                                    } else {
-                                        signIn(pasted, "the cookie you pasted")
-                                    }
-                                }
+                            onDisconnect = {
+                                YandexMusicClient.disconnect()
+                                yandexConnected = false
+                                yandexAccountName = ""
+                                persistence.saveString("yandex_account_name", "")
+                                likedIds = emptySet()
+                                persistence.saveLikedIds(emptySet())
+                                libraryState = UiState.Success(LibraryPage(emptyList(), emptyList(), emptyList()))
+                                yandexConnectError = null
+                                sessionRevision++
                             },
                             onDismiss = {
-                                webSignInJob?.cancel()
-                                overlays.signIn = false
-                                signInError = null
+                                if (!yandexConnectBusy) {
+                                    yandexConnectOpen = false
+                                    yandexConnectError = null
+                                }
                             },
                         )
                     }
+
                     if (overlays.playlistDialog || playlistTarget != null) {
                         DesktopPlaylistDialog(
                             song = playlistTarget,
                             accountPlaylists = accountPlaylists,
                             localPlaylists = playlists,
-                            signedIn = youtubeSignedIn,
+                            signedIn = yandexConnected,
                             canUseAccount = playlistTarget
                                 ?.let { DesktopSearchClient.isVideoId(it.videoId) } ?: true,
                             busy = playlistBusy,
@@ -3693,7 +3575,7 @@ fun RamBoxDesktopApp() {
                                     sourceStatus = sourceStatus,
                                     onSourceEnabledChange = { config, enabled ->
                                         val next = sourceConfigs.map {
-                                            if (it.id == config.id && it.kind != DesktopSourceKind.YOUTUBE) {
+                                            if (it.id == config.id && it.kind != DesktopSourceKind.YANDEX) {
                                                 it.copy(enabled = enabled)
                                             } else {
                                                 it
@@ -3836,7 +3718,7 @@ fun RamBoxDesktopApp() {
                             onShelfItemClick = ::openShelfItem,
                             // A channel subscription is the account's, so a guest is never shown
                             // the button.
-                            onToggleSubscription = if (youtubeSignedIn) ::toggleSubscription else null,
+                            onToggleSubscription = null,
                             contentPadding = contentPadding,
                         )
                         openedCollection?.loading == true -> DesktopPageScaffold(contentPadding) {
@@ -3889,8 +3771,8 @@ fun RamBoxDesktopApp() {
                             pullState = rememberPullToRefreshState(),
                             contentPadding = sharedPagePadding,
                             title = null,
-                            signedIn = youtubeSignedIn,
-                            onSignIn = { overlays.accounts = true },
+                            signedIn = yandexConnected,
+                            onSignIn = { yandexConnectOpen = true },
                             onItemLongPress = { item -> if (item.videoId != null) openMenu(item.toSong()) },
                             onLoadMore = ::loadMoreHome,
                             loadingMore = homeLoadingMore,
@@ -4038,7 +3920,7 @@ fun RamBoxDesktopApp() {
                             )
                         }
                         destination == DesktopDestination.LIBRARY -> LibraryScreen(
-                            signedIn = youtubeSignedIn,
+                            signedIn = yandexConnected,
                             state = libraryState,
                             listState = libraryListState,
                             onShelfItemClick = ::openLibraryItem,
@@ -4071,7 +3953,7 @@ fun RamBoxDesktopApp() {
                                     }
                                 }
                             },
-                            onSignIn = { overlays.accounts = true },
+                            onSignIn = { yandexConnectOpen = true },
                             onRetry = ::reloadLibrary,
                             refreshing = false,
                             onRefresh = ::reloadLibrary,
@@ -4197,7 +4079,7 @@ private fun DesktopTopBar(
                 // The mark leads the player's own controls, now that the sidebar runs to the top.
                 Image(
                     painter = painterResource(Res.drawable.logo_mark),
-                    contentDescription = "RamBox",
+                    contentDescription = "LUMEN",
                     modifier = Modifier.size(width = 20.dp, height = 24.dp),
                 )
                 Spacer(Modifier.width(14.dp))
@@ -5087,7 +4969,7 @@ private fun DesktopArtistPage(
                                 DesktopEmptyPage(
                                     Icons.Rounded.Person,
                                     "Nothing to show for $name",
-                                    "YouTube Music has no songs or releases on this page.",
+                                    "Яндекс Музыка не вернула песни или релизы для этой страницы.",
                                 )
                             }
                         }
@@ -6019,7 +5901,7 @@ private fun DesktopSettingsScreen(
                         DesktopStrings["d_tray_icon", "Tray icon"],
                         DesktopStrings[
                             "d_show_rambox_in_the_system_tray_with_playback_controls",
-                            "Show RamBox in the system tray, with playback controls",
+                            "Show LUMEN in the system tray, with playback controls",
                         ],
                         trayIconEnabled,
                         onTrayIconChange,
@@ -6029,7 +5911,7 @@ private fun DesktopSettingsScreen(
                             DesktopStrings["d_keep_playing_when_closed", "Keep playing when closed"],
                             DesktopStrings[
                                 "d_closing_the_window_leaves_rambox_in_the_tray_instead_o",
-                                "Closing the window leaves RamBox in the tray instead of quitting",
+                                "Closing the window leaves LUMEN in the tray instead of quitting",
                             ],
                             closeToTray,
                             onCloseToTrayChange,
@@ -6150,7 +6032,7 @@ private fun DesktopSettingsScreen(
                             } else {
                                 null
                             },
-                            onToggle = if (config.kind == DesktopSourceKind.YOUTUBE) {
+                            onToggle = if (config.kind == DesktopSourceKind.YANDEX) {
                                 null
                             } else {
                                 { onSourceEnabledChange(config, it) }
@@ -6237,7 +6119,7 @@ private fun DesktopSettingsFooter(onLicenses: () -> Unit) {
     )
     Text(
         text = buildAnnotatedString {
-            append("RamBox $version  ")
+            append("LUMEN $version  ")
             withLink(LinkAnnotation.Url("https://github.com/raihan-dev404", linkStyles)) {
                 append("GitHub")
             }
@@ -6265,7 +6147,7 @@ private fun DesktopLicensesPage(onDismiss: () -> Unit) {
             modifier = Modifier.padding(top = 20.dp, bottom = 4.dp),
         )
         Text(
-            DesktopStrings["d_rambox_is_free_software_and_so_is_everything_it_is_bui", "RamBox is free software, and so is everything it is built on."],
+            DesktopStrings["d_rambox_is_free_software_and_so_is_everything_it_is_bui", "LUMEN is free software, and so is everything it is built on."],
             color = DesktopSecondary,
             style = MaterialTheme.typography.bodySmall,
         )
@@ -6348,7 +6230,7 @@ private fun DesktopSourceSettingsRow(
                 DesktopSourceKind.ADDON -> Icons.Rounded.Extension
                 DesktopSourceKind.CUSTOM_MODULE, DesktopSourceKind.MODULE -> Icons.Rounded.Extension
                 DesktopSourceKind.JIOSAAVN -> Icons.Rounded.GraphicEq
-                DesktopSourceKind.YOUTUBE -> Icons.Rounded.PlayCircle
+                DesktopSourceKind.YANDEX -> Icons.Rounded.PlayCircle
             },
             contentDescription = null,
             tint = DesktopAccent,
@@ -6475,7 +6357,7 @@ private fun DesktopSourceEditorDialog(
                 Text(
                     DesktopStrings[
                         "d_an_addon_server",
-                        "An addon server — RamBox asks it over plain HTTP and runs no code from it. " +
+                        "An addon server — LUMEN asks it over plain HTTP and runs no code from it. " +
                             "A compatible module index also works and is stored as one.",
                     ],
                     color = DesktopSecondary,
@@ -6796,7 +6678,7 @@ private fun DesktopCollectionSongRow(
     /** Takes this row out of the playlist being read. */
     onRemove: ((Song) -> Unit)? = null,
 ) {
-    // A Spotify track still being matched to YouTube Music, or with no match: listed, but there is
+    // A Spotify track still being matched to Yandex Music, or with no match: listed, but there is
     // nothing yet to play, like, save or remove.
     val unresolved = song.isUnresolvedSpotify
     Row(

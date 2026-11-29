@@ -70,37 +70,62 @@ object DesktopLyricsClient {
         val configured = enabledSources(persistence.lyricsSourceOrder(), persistence.lyricsEnabledSources())
             .mapNotNull(::lyricsSourceNamed)
         val asked = only?.let(::lyricsSourceNamed)?.let(::listOf) ?: configured
-        // Every source unticked is a state the listener can reach, and it means the same thing as
-        // the feature being off.
-        if (asked.isEmpty()) return Result.failure(IllegalStateException("No lyrics sources are enabled"))
 
-        val cacheKey = "${song.videoId}|$durationMs|${only.orEmpty()}"
+        val cacheKey = song.videoId + "|" + durationMs + "|" + only.orEmpty()
         cache[cacheKey]?.takeIf { System.currentTimeMillis() - it.createdAt < CACHE_TTL_MS }?.let { return it.result }
 
         // A downloaded or local file carries its own words; asking servers for a string already
         // on disk is a round trip, and it is why a download showed nothing offline.
         val embedded = if (only == null) embedded(song) else null
-        val result = if (embedded != null) {
-            Result.success(DesktopLyrics("Downloaded", embedded))
+        val yandex = if (embedded == null && only == null && song.videoId.startsWith("yandex:")) {
+            yandexLyrics(song)
         } else {
-            val found = LyricsRepository.lyrics(
-                videoId = song.videoId,
-                title = song.title,
-                artist = song.artist,
-                durationMs = durationMs,
-                album = song.albumName,
-                sources = asked.toSet(),
-                order = asked,
-                prioritizeSyllableSync = persistence.boolean(KEY_PRIORITIZE_SYLLABLES, false),
-            )
-            if (found == null) {
-                Result.failure(IllegalStateException("Lyrics unavailable"))
-            } else {
-                Result.success(DesktopLyrics(found.source.label, found.lines))
+            null
+        }
+        val result = when {
+            embedded != null -> Result.success(DesktopLyrics("Downloaded", embedded))
+            yandex != null -> Result.success(yandex)
+            asked.isEmpty() -> Result.failure(IllegalStateException("No lyrics sources are enabled"))
+            else -> {
+                val found = LyricsRepository.lyrics(
+                    videoId = song.videoId,
+                    title = song.title,
+                    artist = song.artist,
+                    durationMs = durationMs,
+                    album = song.albumName,
+                    sources = asked.toSet(),
+                    order = asked,
+                    prioritizeSyllableSync = persistence.boolean(KEY_PRIORITIZE_SYLLABLES, false),
+                )
+                if (found == null) {
+                    Result.failure(IllegalStateException("Lyrics unavailable"))
+                } else {
+                    Result.success(DesktopLyrics(found.source.label, found.lines))
+                }
             }
         }
         cache[cacheKey] = Cached(System.currentTimeMillis(), result)
         return result
+    }
+
+    /** Yandex catalogue lyrics: synced LRC first, then an explicitly unsynced text fallback. */
+    private suspend fun yandexLyrics(song: Song): DesktopLyrics? {
+        val synced = YandexMusicClient.lyrics(song, "LRC").getOrNull()
+            ?.let(LrcLib::parseLrc)
+            ?.takeIf { lines -> lines.any { it.text.isNotBlank() } }
+        if (synced != null) {
+            return DesktopLyrics("Яндекс Музыка · синхронизированный текст", synced.withBackgroundVocals())
+        }
+
+        val plain = YandexMusicClient.lyrics(song, "TEXT").getOrNull()
+            ?.lineSequence()
+            ?.map { it.trim() }
+            ?.filter { it.isNotBlank() }
+            ?.map { LyricLine(timeMs = 0L, text = it) }
+            ?.toList()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return null
+        return DesktopLyrics("Яндекс Музыка · текст песни", plain)
     }
 
     /** The words inside the file this track plays from, when it plays from one. */
