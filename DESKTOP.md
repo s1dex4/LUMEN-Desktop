@@ -42,7 +42,7 @@ desktopApp/build/compose/binaries/main/app/LUMEN/
 
 ## Yandex Music connection
 
-The current development build expects a valid Yandex Music OAuth token in the account dialog. The token is validated before saving and protected with Windows DPAPI on Windows. Do not commit the token, paste it into an issue, or share it.
+The account dialog uses Yandex OAuth Device Flow: LUMEN displays a one-time code, opens the Yandex verification page, and polls until the user approves the device. Manual OAuth-token entry is also available as a fallback. The token is validated before saving and protected with Windows DPAPI on Windows. Do not commit the token, paste it into an issue, or share it.
 
 The Yandex Music integration is unofficial and has not yet been declared stable. A successful compilation does not guarantee that every catalogue, playback, lyrics or My Wave endpoint is available for every account.
 
