@@ -17,8 +17,6 @@ import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpMethod
-import io.ktor.http.HttpStatusCode
-import io.ktor.http.contentType
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -131,7 +129,7 @@ private object YandexMusicApi {
     }
 
     suspend fun account(token: String): YandexAccount {
-        val result = request(token, "/account/status").obj("result")?.obj("account")
+        val result = apiRequest(token, "/account/status").obj("result")?.obj("account")
             ?: error("Яндекс не вернул данные аккаунта.")
         val uid = result.string("uid") ?: error("В аккаунте Яндекса отсутствует UID.")
         val name = result.string("display_name")
@@ -319,7 +317,7 @@ private object YandexMusicApi {
         )
     }
 
-    private suspend fun request(
+    private suspend fun apiRequest(
         token: String,
         endpoint: String,
         method: HttpMethod = HttpMethod.Get,
