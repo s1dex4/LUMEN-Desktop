@@ -644,7 +644,7 @@ private object YandexMusicApi {
             "ym:explore:recommendations" -> {
                 val landing = apiRequest(
                     token,
-                    "/landing3?blocks=personalplaylists,playlists,albums,new-playlists,new-releases",
+                    "/landing3?blocks=personalplaylists,playlists,albums,new-playlists,new-releases&eitherUserId=10254713668400548221",
                 ).obj("result") ?: error("Яндекс не вернул рекомендации.")
                 landing.array("blocks").orEmpty().mapNotNull { block ->
                     val title = block.string("title")?.takeIf(String::isNotBlank) ?: return@mapNotNull null
