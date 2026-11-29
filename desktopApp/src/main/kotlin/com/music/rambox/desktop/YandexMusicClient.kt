@@ -419,7 +419,7 @@ internal object YandexMusicClient {
         val token = tokenOrNull() ?: error("Подключи аккаунт Яндекс Музыки.")
         val uid = accountStatus(token).uid
         require(title.isNotBlank()) { "Название плейлиста не может быть пустым." }
-        val visibility = privacy.apiValue.lowercase()
+        val visibility = if (privacy == PlaylistPrivacy.PUBLIC) "public" else "private"
         val response = apiForm(
             token,
             "/users/$uid/playlists/create",
