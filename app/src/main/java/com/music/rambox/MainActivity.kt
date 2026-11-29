@@ -167,6 +167,7 @@ import com.music.rambox.ui.screens.PartyServerEditor
 import com.music.rambox.ui.screens.SettingsScreen
 import com.music.rambox.ui.screens.SourceEditorAlert
 import com.music.rambox.ui.screens.SourcesScreen
+import com.music.rambox.ui.screens.YandexWaveSettingsDialog
 import com.music.rambox.data.sources.TrackMatcher
 import com.music.rambox.ui.screens.SpotifyCanvasAuthScreen
 import com.music.rambox.ui.screens.SpotifyLibraryScreen
@@ -551,6 +552,8 @@ private fun RamBoxApp(
      */
     var webSession by remember { mutableStateOf<WebSessionMode?>(null) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showWaveSettings by rememberSaveable { mutableStateOf(false) }
+    var waveApplyRequested by rememberSaveable { mutableStateOf(false) }
     // Hum / sing recognition, opened from the mic in the search field.
     var showRecognize by rememberSaveable { mutableStateOf(false) }
     // Replay: the page, the stories over it, and the share sheet over those.
@@ -701,6 +704,19 @@ private fun RamBoxApp(
     val homeState by viewModel.home.collectAsStateWithLifecycle()
     val homeLoadingMore by viewModel.homeLoadingMore.collectAsStateWithLifecycle()
     val homeRecentlyPlayedLoading by viewModel.homeRecentlyPlayedLoading.collectAsStateWithLifecycle()
+    val waveMoodEnergy by AppSettings.yandexWaveMoodEnergy.collectAsStateWithLifecycle()
+    val waveDiversity by AppSettings.yandexWaveDiversity.collectAsStateWithLifecycle()
+    val waveLanguage by AppSettings.yandexWaveLanguage.collectAsStateWithLifecycle()
+    val waveSettingsSaving by viewModel.yandexWaveSettingsSaving.collectAsStateWithLifecycle()
+    val waveSettingsError by viewModel.yandexWaveSettingsError.collectAsStateWithLifecycle()
+    val yandexMusicConnected = viewModel.isYandexMusicConnected
+
+    LaunchedEffect(waveSettingsSaving, waveSettingsError) {
+        if (waveApplyRequested && !waveSettingsSaving && waveSettingsError == null) {
+            showWaveSettings = false
+            waveApplyRequested = false
+        }
+    }
 
     // The top bar's icon is the quiet, always-there nudge; this is the
     // once-per-launch popup version of the same news. `updateDialogShown`
@@ -3011,9 +3027,12 @@ private fun RamBoxApp(
                             listState = homeListState,
                             currentSong = player.song,
                             isPlaying = player.isPlaying,
-                            title = stringResource(R.string.listen_now),
+                            title = if (yandexMusicConnected) "Моя волна" else stringResource(R.string.listen_now),
                             signedIn = signedIn,
                             onSignIn = { webSession = WebSessionMode.SIGN_IN },
+                            onWaveSettings = if (yandexMusicConnected) {
+                                { showWaveSettings = true; waveApplyRequested = false }
+                            } else null,
                             onItemClick = { item, shelfTitle ->
                                 val song = shelfSong(item)
                                 // Hoisted because ShelfItem lives in :shared, and
@@ -5154,6 +5173,24 @@ private fun RamBoxApp(
             PartyServerEditor(
                 hazeState = hazeState,
                 onDismiss = { editingPartyServer = false },
+            )
+        }
+
+        if (showWaveSettings && yandexMusicConnected) {
+            YandexWaveSettingsDialog(
+                moodEnergy = waveMoodEnergy,
+                diversity = waveDiversity,
+                language = waveLanguage,
+                saving = waveSettingsSaving,
+                error = waveSettingsError,
+                onApply = { mood, variety, language ->
+                    waveApplyRequested = true
+                    viewModel.updateYandexWaveSettings(mood, variety, language)
+                },
+                onDismiss = {
+                    showWaveSettings = false
+                    waveApplyRequested = false
+                },
             )
         }
 
