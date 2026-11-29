@@ -1,0 +1,441 @@
+package com.music.rambox.data.sources
+
+import com.music.rambox.data.model.ArtistRef
+import com.music.rambox.data.model.BrowseItem
+import com.music.rambox.data.model.BrowseType
+import com.music.rambox.data.model.SearchFilter
+import com.music.rambox.data.model.SearchResult
+import com.music.rambox.data.model.Song
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.request.accept
+import io.ktor.client.request.contentType
+import io.ktor.client.request.header
+import io.ktor.client.request.request
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import java.net.URI
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+
+/**
+ * Yandex Music as a first-class catalogue and audio source.
+ *
+ * The OAuth token is stored in SourceConfig.baseUrl, which is persisted by
+ * SourceRegistry through EncryptedPrefs. No token is written to ordinary
+ * preferences, logs, or a request URL.
+ */
+class YandexMusicSource(
+    override val config: SourceConfig,
+) : MusicSource, SourceRegistry.ConfigBacked {
+
+    override val configId: String get() = config.id
+    override val kind: SourceKind get() = SourceKind.YANDEX
+    override val displayName: String get() = config.label.ifBlank { SourceKind.YANDEX.label }
+
+    private val token: String get() = config.baseUrl.trim()
+
+    override suspend fun health(): SourceHealth {
+        if (token.length < MIN_TOKEN_LENGTH) {
+            return SourceHealth.Rejected("Вставьте OAuth-токен Яндекс Музыки.")
+        }
+        return try {
+            val account = YandexMusicApi.account(token)
+            SourceHealth.Ok("Подключено: ${account.name}")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Throwable) {
+            if ((failure as? YandexApiException)?.status in setOf(401, 403)) {
+                SourceHealth.Rejected("Яндекс отклонил OAuth-токен. Проверьте его и сохраните снова.")
+            } else {
+                SourceHealth.Unreachable(failure.message ?: "Не удалось связаться с Яндекс Музыкой.")
+            }
+        }
+    }
+
+    override suspend fun search(
+        query: String,
+        limit: Int,
+        waitForAll: Boolean,
+        request: StreamRequest?,
+    ): List<Song> =
+        searchResults(query, SearchFilter.SONGS).getOrDefault(emptyList())
+            .mapNotNull { row ->
+                when (row) {
+                    is SearchResult.TopTrack -> row.song
+                    is SearchResult.Track -> row.song
+                    is SearchResult.Browse -> null
+                }
+            }
+            .take(limit)
+
+    override suspend fun stream(trackId: String, request: StreamRequest): SourceStream? =
+        YandexMusicApi.stream(token, trackId, request)
+
+    /** Full mixed search, including artist, album and playlist cards. */
+    suspend fun searchResults(query: String, filter: SearchFilter): Result<List<SearchResult>> =
+        YandexMusicApi.search(token, configId, query, filter)
+
+    /** First page of an artist, album or playlist opened from a Yandex search result. */
+    suspend fun browse(browseId: String): Result<YandexCollection> =
+        YandexMusicApi.browse(token, configId, browseId)
+
+    companion object {
+        private const val MIN_TOKEN_LENGTH = 20
+    }
+}
+
+data class YandexCollection(
+    val browseId: String,
+    val title: String,
+    val subtitle: String,
+    val thumbnailUrl: String?,
+    val type: BrowseType,
+    val songs: List<Song>,
+)
+
+private data class YandexAccount(val uid: String, val name: String)
+private class YandexApiException(val status: Int, message: String) : IllegalStateException(message)
+
+/** Android/Ktor transport for the same Yandex Music API used by LUMEN Desktop. */
+private object YandexMusicApi {
+    private const val API = "https://api.music.yandex.net"
+    private const val USER_AGENT = "LUMEN-Android/0.5"
+    private const val STREAM_MD5_SALT = "XGRlBW9FXlekgbPrRHuSiA"
+    private const val MAX_QUERY_LENGTH = 100
+
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val client = HttpClient(OkHttp) {
+        expectSuccess = false
+        install(HttpTimeout) {
+            connectTimeoutMillis = 12_000
+            requestTimeoutMillis = 20_000
+            socketTimeoutMillis = 20_000
+        }
+    }
+
+    suspend fun account(token: String): YandexAccount {
+        val result = request(token, "/account/status").obj("result")?.obj("account")
+            ?: error("Яндекс не вернул данные аккаунта.")
+        val uid = result.string("uid") ?: error("В аккаунте Яндекса отсутствует UID.")
+        val name = result.string("display_name")
+            ?: result.string("login")
+            ?: result.string("fullName")
+            ?: "Яндекс Музыка"
+        return YandexAccount(uid, name)
+    }
+
+    suspend fun search(
+        token: String,
+        configId: String,
+        query: String,
+        filter: SearchFilter,
+    ): Result<List<SearchResult>> = capture {
+        require(token.length >= 20) { "Сначала подключите Яндекс Музыку в настройках источников." }
+        val term = query.trim().take(MAX_QUERY_LENGTH)
+        if (term.length < 2) return@capture emptyList()
+        val result = request(token, "/search?text=${enc(term)}&type=all&page=0").obj("result")
+            ?: return@capture emptyList()
+
+        val tracks = result.obj("tracks")?.array("results").orEmpty()
+            .mapNotNull { it.asTrack(configId) }
+        val artists = result.obj("artists")?.array("results").orEmpty().mapNotNull { item ->
+            val id = item.string("id") ?: return@mapNotNull null
+            BrowseItem(
+                browseId = "ym:artist:$id",
+                title = item.string("name") ?: "Исполнитель",
+                subtitle = "Исполнитель",
+                thumbnailUrl = item.artistCover(),
+                type = BrowseType.ARTIST,
+            )
+        }
+        val albums = result.obj("albums")?.array("results").orEmpty().mapNotNull { item ->
+            val id = item.string("id") ?: return@mapNotNull null
+            BrowseItem(
+                browseId = "ym:album:$id",
+                title = item.string("title") ?: "Альбом",
+                subtitle = item.artistNames(),
+                thumbnailUrl = item.coverUrl(),
+                type = BrowseType.ALBUM,
+            )
+        }
+        val accountUid = result.obj("account")?.string("uid")
+        val playlists = result.obj("playlists")?.array("results").orEmpty().mapNotNull { item ->
+            val kind = item.string("kind") ?: return@mapNotNull null
+            val uid = item.obj("owner")?.string("uid") ?: accountUid ?: return@mapNotNull null
+            BrowseItem(
+                browseId = "ym:playlist:$uid:$kind",
+                title = item.string("title") ?: "Плейлист",
+                subtitle = "Плейлист",
+                thumbnailUrl = item.coverUrl(),
+                type = BrowseType.PLAYLIST,
+            )
+        }
+
+        buildList {
+            when (filter) {
+                SearchFilter.ALL -> {
+                    tracks.firstOrNull()?.let { add(SearchResult.TopTrack(it)) }
+                    tracks.drop(1).forEach { add(SearchResult.Track(it)) }
+                    artists.forEach { add(SearchResult.Browse(it)) }
+                    albums.forEach { add(SearchResult.Browse(it)) }
+                    playlists.forEach { add(SearchResult.Browse(it)) }
+                }
+                SearchFilter.SONGS, SearchFilter.VIDEOS -> tracks.forEach { add(SearchResult.Track(it)) }
+                SearchFilter.ARTISTS -> artists.forEach { add(SearchResult.Browse(it)) }
+                SearchFilter.ALBUMS -> albums.forEach { add(SearchResult.Browse(it)) }
+                SearchFilter.PLAYLISTS -> playlists.forEach { add(SearchResult.Browse(it)) }
+            }
+        }
+    }
+
+    suspend fun browse(token: String, configId: String, browseId: String): Result<YandexCollection> = capture {
+        require(token.length >= 20) { "Сначала подключите Яндекс Музыку в настройках источников." }
+        val parts = browseId.split(':')
+        require(parts.size >= 3 && parts.firstOrNull() == "ym") { "Неизвестная ссылка Яндекс Музыки." }
+        val kind = parts[1]
+        val id = parts.last()
+        val result: JsonObject
+        val rawTracks: List<JsonObject>
+        val type: BrowseType
+
+        when (kind) {
+            "album" -> {
+                result = request(token, "/albums/$id/with-tracks").obj("result") ?: JsonObject(emptyMap())
+                rawTracks = (result["volumes"] as? JsonArray).orEmpty()
+                    .flatMap { (it as? JsonArray).orEmpty() }
+                    .mapNotNull { node ->
+                        val obj = node as? JsonObject ?: return@mapNotNull null
+                        obj.obj("track") ?: obj
+                    }
+                type = BrowseType.ALBUM
+            }
+            "artist" -> {
+                result = request(token, "/artists/$id/tracks?page=0&pageSize=50").obj("result")
+                    ?: JsonObject(emptyMap())
+                rawTracks = result.array("tracks").orEmpty()
+                type = BrowseType.ARTIST
+            }
+            "playlist" -> {
+                require(parts.size == 4) { "Неверная ссылка на плейлист Яндекс Музыки." }
+                val uid = parts[2]
+                result = request(token, "/users/$uid/playlists/$id").obj("result") ?: JsonObject(emptyMap())
+                rawTracks = result.array("tracks").orEmpty().mapNotNull { it.obj("track") ?: it }
+                type = BrowseType.PLAYLIST
+            }
+            else -> error("Этот тип страницы Яндекс Музыки не поддерживается.")
+        }
+
+        val songs = rawTracks.mapNotNull { it.asTrack(configId) }
+        val title = when (kind) {
+            "artist" -> result.obj("artist")?.string("name") ?: result.string("name")
+            else -> result.string("title")
+        } ?: "Коллекция"
+        val subtitle = when (type) {
+            BrowseType.ALBUM -> result.array("artists").orEmpty().mapNotNull { it.string("name") }.joinToString(", ")
+            BrowseType.PLAYLIST -> "${songs.size} треков"
+            BrowseType.ARTIST -> "Исполнитель"
+            else -> ""
+        }
+        YandexCollection(
+            browseId = browseId,
+            title = title,
+            subtitle = subtitle,
+            thumbnailUrl = result.coverUrl(),
+            type = type,
+            songs = songs,
+        )
+    }
+
+    suspend fun stream(token: String, rawTrackId: String, request: StreamRequest): SourceStream? {
+        require(token.length >= 20) { "Сначала подключите Яндекс Музыку в настройках источников." }
+        val id = trackId(rawTrackId)
+        val root = request(token, "/tracks/$id/download-info?can_use_streaming=true")
+        val variants = root.array("result").orEmpty()
+        val available = variants.filter { it.string("downloadInfoUrl")?.isNotBlank() == true }
+        val maxKbps = when (request) {
+            is StreamRequest.Capped -> request.maxKbps
+            StreamRequest.Best, StreamRequest.Lossless -> Int.MAX_VALUE
+        }
+        val withinCeiling = if (maxKbps == Int.MAX_VALUE) available else available.filter {
+            (it.int("bitrateInKbps") ?: Int.MAX_VALUE) <= maxKbps
+        }
+        val variant = withinCeiling.sortedWith(
+            compareByDescending<JsonObject> { it.string("codec") == "mp3" }
+                .thenByDescending { it.int("bitrateInKbps") ?: 0 },
+        ).firstOrNull() ?: return null
+
+        val manifestUrl = variant.string("downloadInfoUrl") ?: return null
+        val manifestUri = URI.create(manifestUrl)
+        require(manifestUri.scheme == "https" && trustedYandexHost(manifestUri.host.orEmpty())) {
+            "Яндекс вернул небезопасный адрес аудиопотока."
+        }
+        val manifestResponse = client.request(manifestUrl) {
+            method = HttpMethod.Get
+            header("User-Agent", USER_AGENT)
+        }
+        if (manifestResponse.status.value !in 200..299) {
+            throw YandexApiException(manifestResponse.status.value, "Не удалось получить аудиоманифест Яндекса.")
+        }
+        val xml = manifestResponse.bodyAsText()
+        fun tag(name: String): String = Regex("<$name>([^<]+)</$name>")
+            .find(xml)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        val host = tag("host")
+        val path = tag("path")
+        val timestamp = tag("ts")
+        val salt = tag("s")
+        require(host.isNotBlank() && path.startsWith("/") && timestamp.isNotBlank() && salt.isNotBlank()) {
+            "Неполный аудиоманифест Яндекса."
+        }
+        require(trustedYandexHost(host)) { "Яндекс вернул недоверенный сервер аудио." }
+        val signatureInput = STREAM_MD5_SALT + path.removePrefix("/") + salt
+        val signature = MessageDigest.getInstance("MD5")
+            .digest(signatureInput.toByteArray(StandardCharsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val duration = variant.int("durationInMs")?.div(1_000)
+        return SourceStream(
+            url = "https://$host/get-mp3/$signature/$timestamp$path",
+            format = StreamFormat(
+                codec = variant.string("codec") ?: "mp3",
+                kbps = variant.int("bitrateInKbps"),
+            ),
+            durationSec = duration,
+        )
+    }
+
+    private suspend fun request(
+        token: String,
+        endpoint: String,
+        method: HttpMethod = HttpMethod.Get,
+        body: String? = null,
+    ): JsonObject {
+        val response = client.request("$API$endpoint") {
+            this.method = method
+            header("Authorization", "OAuth $token")
+            header("User-Agent", USER_AGENT)
+            accept(ContentType.Application.Json)
+            if (body != null) {
+                contentType(ContentType.Application.Json)
+                setBody(body)
+            }
+        }
+        val bodyText = response.bodyAsText()
+        if (response.status.value !in 200..299) {
+            throw YandexApiException(response.status.value, apiError(bodyText, response.status.value))
+        }
+        val root = runCatching { json.parseToJsonElement(bodyText).jsonObject }.getOrNull()
+            ?: error("Яндекс вернул некорректный JSON.")
+        val apiError = root.obj("error")
+        if (apiError != null) {
+            throw IllegalStateException(apiError.string("message") ?: apiError.string("name") ?: "Ошибка API Яндекс Музыки.")
+        }
+        return root
+    }
+
+    private fun apiError(body: String, status: Int): String {
+        val message = runCatching { json.parseToJsonElement(body).jsonObject.obj("error")?.string("message") }.getOrNull()
+        return message ?: when (status) {
+            401, 403 -> "Яндекс отклонил OAuth-токен. Проверьте авторизацию."
+            404 -> "Яндекс не нашёл запрошенную композицию."
+            429 -> "Яндекс временно ограничил частоту запросов. Попробуйте позже."
+            else -> "Яндекс Музыка вернула HTTP $status."
+        }
+    }
+
+    private fun JsonObject.asTrack(configId: String): Song? {
+        val id = string("id") ?: string("realId") ?: return null
+        if (!id.matches(Regex("\\d+"))) return null
+        val artistRefs = array("artists").orEmpty().mapNotNull { artist ->
+            val name = artist.string("name") ?: return@mapNotNull null
+            val artistId = artist.string("id")
+            ArtistRef(name, artistId?.let { "ym:artist:$it" })
+        }
+        val firstAlbum = array("albums").orEmpty().firstOrNull()
+        val albumId = firstAlbum?.string("id")
+        val durationMs = long("durationMs") ?: 0L
+        val title = string("title")?.takeIf(String::isNotBlank) ?: "Без названия"
+        return Song(
+            videoId = SourceRegistry.trackKey(configId, id),
+            title = title,
+            artist = artistRefs.joinToString(", ") { it.name }.ifBlank { "Неизвестный исполнитель" },
+            thumbnailUrl = coverUrl() ?: firstAlbum?.coverUrl(),
+            durationText = durationMs.takeIf { it > 0L }?.let(::durationText),
+            artistId = artistRefs.firstOrNull()?.browseId,
+            artists = artistRefs,
+            albumId = albumId?.let { "ym:album:$it" },
+            albumName = firstAlbum?.string("title"),
+            isVideo = false,
+            isVideoOrigin = false,
+            isExplicit = boolean("explicit"),
+        )
+    }
+
+    private fun JsonObject.coverUrl(): String? {
+        val raw = string("coverUri") ?: string("ogImage") ?: obj("cover")?.string("uri")
+            ?: obj("cover")?.string("coverUri")
+        return raw?.let { makeCoverUrl(it, 600) }
+    }
+
+    private fun JsonObject.artistCover(): String? =
+        obj("cover")?.string("uri")?.let { makeCoverUrl(it, 300) }
+            ?: string("coverUri")?.let { makeCoverUrl(it, 300) }
+
+    private fun JsonObject.artistNames(): String =
+        array("artists").orEmpty().mapNotNull { it.string("name") }.joinToString(", ")
+
+    private fun makeCoverUrl(raw: String, size: Int): String {
+        val uri = if (raw.startsWith("http")) raw else "https://$raw"
+        return uri.replace("%%", "${size}x$size")
+    }
+
+    private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
+    private fun JsonObject.array(key: String): List<JsonObject>? =
+        (this[key] as? JsonArray)?.mapNotNull { it as? JsonObject }
+    private fun JsonObject.string(key: String): String? =
+        this[key]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
+    private fun JsonObject.int(key: String): Int? = this[key]?.jsonPrimitive?.intOrNull
+    private fun JsonObject.long(key: String): Long? = this[key]?.jsonPrimitive?.longOrNull
+    private fun JsonObject.boolean(key: String): Boolean? =
+        this[key]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull()
+    private fun JsonElement.obj(key: String): JsonObject? = (this as? JsonObject)?.obj(key)
+    private fun JsonElement.string(key: String): String? = (this as? JsonObject)?.string(key)
+
+    private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
+    private fun trackId(value: String): String = value.removePrefix("ym:").substringBefore(':').also {
+        require(it.matches(Regex("\\d+"))) { "Некорректный ID трека Яндекс Музыки." }
+    }
+
+    private fun durationText(ms: Long): String {
+        val seconds = ms / 1_000
+        return "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
+    }
+
+    private fun trustedYandexHost(host: String): Boolean =
+        host == "yandex.net" || host.endsWith(".yandex.net") ||
+            host == "yandex.ru" || host.endsWith(".yandex.ru")
+
+    private suspend fun <T> capture(block: suspend () -> T): Result<T> =
+        try {
+            Result.success(block())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Throwable) {
+            Result.failure(failure)
+        }
+}
