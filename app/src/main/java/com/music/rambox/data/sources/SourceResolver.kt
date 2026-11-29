@@ -216,9 +216,14 @@ object SourceResolver {
         // is another recording and can be a wrong song altogether.
         if (target.title.isBlank() || target.isVideo) return null
         val active = SourceRegistry.activeForPlayback()
-        val youtube = active.firstOrNull { it.kind == SourceKind.YOUTUBE } ?: return null
+        val legacyYouTube = active.firstOrNull { it.kind == SourceKind.YOUTUBE }
+        // New installations use Yandex as the primary catalogue. When there is
+        // no legacy YouTube source, search every enabled source for old
+        // YouTube-origin queue items instead of silently disabling substitution.
+        val candidates = legacyYouTube?.let { rankedAbove(it.configId, active) } ?: active
+        if (candidates.isEmpty()) return null
         val request = requestForNow()
-        val (source, stream) = bestAcross(rankedAbove(youtube.configId, active), target, request)
+        val (source, stream) = bestAcross(candidates, target, request)
             ?: return null
         // Says what was found, not what the caller will do with it. This
         // line used to read "substituted" unconditionally, including for
@@ -243,17 +248,25 @@ object SourceResolver {
      */
     suspend fun youtubeFallback(target: TrackMatcher.Target): SourceStream? {
         if (target.title.isBlank() || target.isVideo) return null
-        val youtube = SourceRegistry.activeForPlayback()
-            .firstOrNull { it.kind == SourceKind.YOUTUBE }
-            ?: return null
-        return matchAndStream(
-            source = youtube,
-            target = target,
-            request = StreamRequest.Best,
+        val active = SourceRegistry.activeForPlayback()
+        val legacyYouTube = active.firstOrNull { it.kind == SourceKind.YOUTUBE }
+        val fallbackSources = if (legacyYouTube != null) {
+            listOf(legacyYouTube)
+        } else {
+            // The YouTube adapter is no longer seeded. For a legacy watch URL
+            // that can no longer resolve, Yandex is the built-in catalogue
+            // fallback; add-ons/modules remain candidates in the normal race.
+            active.filter { it.kind == SourceKind.YANDEX }
+        }
+        if (fallbackSources.isEmpty()) return null
+        return bestAcross(
+            fallbackSources,
+            target,
+            StreamRequest.Best,
             strictLength = target.durationSec != null,
             requireSharedArtist = true,
-        )?.also {
-            TrackLog.d(TAG, "YouTube fallback matched '${target.title}' after its higher-quality source failed")
+        )?.second?.also {
+            TrackLog.d(TAG, "Catalogue fallback matched '${target.title}' after the original stream failed")
         }
     }
 
@@ -285,8 +298,9 @@ object SourceResolver {
     suspend fun prefetchSubstitute(target: TrackMatcher.Target): SourceStream? {
         if (target.title.isBlank() || target.isVideo) return null
         val active = SourceRegistry.activeForPlayback()
-        val youtube = active.firstOrNull { it.kind == SourceKind.YOUTUBE } ?: return null
-        val quick = rankedAbove(youtube.configId, active).filter { it.kind.worthPrefetching }
+        val legacyYouTube = active.firstOrNull { it.kind == SourceKind.YOUTUBE }
+        val ranked = legacyYouTube?.let { rankedAbove(it.configId, active) } ?: active
+        val quick = ranked.filter { it.kind.worthPrefetching }
         if (quick.isEmpty()) return null
         val (source, stream) = bestAcross(quick, target, requestForNow()) ?: return null
         TrackLog.d(
@@ -355,9 +369,11 @@ object SourceResolver {
         if (target.title.isBlank() || target.durationSec == null || target.isVideo) return null
         val request = requestForNow()
         val active = SourceRegistry.activeForPlayback()
-        val youtube = active.firstOrNull { it.kind == SourceKind.YOUTUBE } ?: return null
-        // Every source gets asked, whether or not it can serve lossless, and
-        // they are asked at once.
+        val baseline = active.firstOrNull { it.kind == SourceKind.YOUTUBE }
+            ?: active.firstOrNull { it.kind == SourceKind.YANDEX }
+            ?: return null
+        // Every source ranked above the primary catalogue gets asked, whether
+        // or not it can serve lossless, and they are asked at once.
         //
         // There used to be a `canServeLossless` skip here, applied whenever the
         // request was [StreamRequest.Lossless] — which is what an unmetered
@@ -385,7 +401,7 @@ object SourceResolver {
         // and the seam then landed mid-song rather than near its start. Raced,
         // the same swap happens inside a second.
         val (source, chosen) = bestAcross(
-            rankedAbove(youtube.configId, active).filterNot { it.configId == servedBy },
+            rankedAbove(baseline.configId, active).filterNot { it.configId == servedBy },
             target,
             request,
             waitForAll = true,
@@ -695,8 +711,13 @@ object SourceResolver {
      * [AudioCache][com.music.rambox.playback.AudioCache] decide how to treat
      * a YouTube id before anyone has asked a source for it.
      */
-    fun canSubstituteForYouTube(): Boolean =
-        SourceRegistry.activeForPlayback().indexOfFirst { it.kind == SourceKind.YOUTUBE } > 0
+    fun canSubstituteForYouTube(): Boolean {
+        val active = SourceRegistry.activeForPlayback()
+        val baseline = active.firstOrNull { it.kind == SourceKind.YOUTUBE }
+            ?: active.firstOrNull { it.kind == SourceKind.YANDEX }
+            ?: return false
+        return active.indexOfFirst { it.configId == baseline.configId } > 0
+    }
 
     /**
      * The sources ranked above [configId], in order.
