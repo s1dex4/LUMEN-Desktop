@@ -3379,7 +3379,11 @@ fun RamBoxDesktopApp() {
                                             yandexConnectError = failure.message ?: "Яндекс не подтвердил вход."
                                             break
                                         }
-                                        connectedAccount = result.getOrNull()
+                                        val poll = result.getOrNull() ?: break
+                                        if (poll.slowDownSeconds > 0) {
+                                            pollInterval += poll.slowDownSeconds
+                                        }
+                                        connectedAccount = poll.account
                                         if (connectedAccount != null) break
                                     }
                                     val account = connectedAccount
