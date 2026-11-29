@@ -1006,6 +1006,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private enum class AddOutcome { ADDED, ALREADY_THERE, FAILED }
 
     private suspend fun addOne(playlist: UserPlaylist, song: Song): AddOutcome {
+        // The current Yandex adapter intentionally does not expose playlist
+        // entry editing; never send a Yandex playlist id to a YouTube endpoint.
+        if (playlist.browseId.startsWith("ym:playlist:")) return AddOutcome.FAILED
         val openSongs = (_detailStack.value.firstOrNull { it.browseId == playlist.browseId }
             ?.songs as? UiState.Success)?.data
         val known = openSongs
@@ -1270,8 +1273,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val name = title.trim()
         if (name.isBlank() || name == playlist.title) return
         viewModelScope.launch {
-            (yandexSource()?.renamePlaylist(playlist.playlistId, name)
-                ?: YtMusicRepository.renamePlaylist(playlist.playlistId, name)).fold(
+            val result = if (playlist.browseId.startsWith("ym:playlist:")) {
+                yandexSource()?.renamePlaylist(playlist.playlistId, name)
+                    ?: Result.failure(IllegalStateException("Источник Яндекс Музыки отключён."))
+            } else {
+                YtMusicRepository.renamePlaylist(playlist.playlistId, name)
+            }
+            result.fold(
                 onSuccess = {
                     setPlaylistTitle(playlist, name)
                     libraryStale = true
@@ -1287,6 +1295,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun loadPlaylistEntries(playlist: UserPlaylist, onResult: (Result<List<Song>>) -> Unit) {
         if (!requireSignIn()) return onResult(Result.failure(IllegalStateException("signed out")))
+        if (playlist.browseId.startsWith("ym:playlist:")) {
+            return onResult(Result.failure(UnsupportedOperationException("Сортировка треков в плейлистах Яндекса пока не поддерживается.")))
+        }
         viewModelScope.launch {
             onResult(YtMusicRepository.playlistEntries(playlist.browseId))
         }
@@ -1305,6 +1316,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         onResult: (Boolean) -> Unit = {},
     ) {
         if (!requireSignIn()) return onResult(false)
+        if (playlist.browseId.startsWith("ym:playlist:")) return onResult(false)
         viewModelScope.launch {
             YtMusicRepository.reorderPlaylist(
                 playlist.playlistId,
@@ -1330,8 +1342,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun deletePlaylist(playlist: UserPlaylist) {
         if (!requireSignIn()) return
         viewModelScope.launch {
-            (yandexSource()?.deletePlaylist(playlist.playlistId)
-                ?: YtMusicRepository.deletePlaylist(playlist.playlistId)).fold(
+            val result = if (playlist.browseId.startsWith("ym:playlist:")) {
+                yandexSource()?.deletePlaylist(playlist.playlistId)
+                    ?: Result.failure(IllegalStateException("Источник Яндекс Музыки отключён."))
+            } else {
+                YtMusicRepository.deletePlaylist(playlist.playlistId)
+            }
+            result.fold(
                 onSuccess = {
                     _playlists.value = _playlists.value
                         .filterNot { it.playlistId == playlist.playlistId }
