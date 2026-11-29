@@ -467,22 +467,38 @@ internal object YandexMusicClient {
         val uid = accountStatus(token).uid
         val positions = entries.mapNotNull { it.first.toIntOrNull() }.distinct().sortedDescending()
         require(positions.isNotEmpty()) { "Не удалось определить позицию песни в плейлисте." }
-        val trackIds = entries.map { trackRef(it.second) }
+
+        // Higher indexes are removed first, so earlier indexes remain stable.
+        val ranges = mutableListOf<Pair<Int, Int>>()
+        var rangeStart = positions.first()
+        var rangeEnd = rangeStart
+        for (position in positions.drop(1)) {
+            if (position == rangeStart - 1) {
+                rangeStart = position
+            } else {
+                ranges += rangeStart to rangeEnd
+                rangeStart = position
+                rangeEnd = position
+            }
+        }
+        ranges += rangeStart to rangeEnd
+
         val revision = playlistRevision(token, uid, playlistId)
-        val diff = buildString {
-            append("{")
-            append("\"op\":\"delete\",")
-            append("\"at\":\${positions.first()},")
-            append("\"tracks\":[")
-            append(trackIds.joinToString(",") { ref ->
-                "{\"id\":\"\${jsonEscape(ref.first)}\",\"albumId\":\"\${jsonEscape(ref.second)}\"}"
-            })
-            append("]}")
+        val diff = buildJsonArray {
+            ranges.forEach { (from, to) ->
+                add(
+                    buildJsonObject {
+                        put("op", JsonPrimitive("delete"))
+                        put("from", JsonPrimitive(from))
+                        put("to", JsonPrimitive(to))
+                    },
+                )
+            }
         }
         apiForm(
             token,
-            "/users/$uid/playlists/$playlistId/change-relative",
-            mapOf("revision" to revision.toString(), "diff" to diff),
+            "/users/$uid/playlists/$playlistId/change",
+            mapOf("revision" to revision.toString(), "diff" to diff.toString()),
         )
         Unit
     }
