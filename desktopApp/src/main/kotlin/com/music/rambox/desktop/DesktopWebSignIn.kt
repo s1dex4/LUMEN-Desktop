@@ -8,7 +8,6 @@ import javafx.application.Platform
 import javafx.concurrent.Worker
 import javafx.geometry.Insets
 import javafx.scene.Scene
-import javafx.scene.control.Button
 import javafx.scene.control.Label
 import javafx.scene.layout.BorderPane
 import javafx.scene.layout.HBox
@@ -20,45 +19,23 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
- * In-app sign-in, as Android does it: the provider's own web login in a WebView, and the session read
- * from that WebView's cookie jar. The WebView is JavaFX's, the one BotGuard already runs in, so this
- * needs no browser installed, decrypts nothing, and is the same on Windows, macOS and Linux.
+ * Optional Spotify sign-in through a temporary JavaFX WebView.
  *
- * YouTube Music waits for "Use this profile", as the phone does, so a multi-channel account can pick
- * its identity on the page first. Spotify is taken the moment `sp_dc` is set: JavaFX's WebKit has no
- * DRM, so Spotify's web player fails to start, and closing before it shows is what the phone does
- * too.
+ * Only the short-lived sp_dc session cookie is returned to the Spotify integration.
+ * The WebView's profile is deleted when the sign-in window closes.
  */
 internal object DesktopWebSignIn {
+    private const val SPOTIFY_COOKIE = "sp_dc"
+    private const val SPOTIFY_URL = "https://open.spotify.com/"
 
-    enum class Service(val title: String, val startUrl: String, val cookieUrl: String) {
-        YOUTUBE_MUSIC(
-            "Sign in to YouTube Music",
-            "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&passive=true" +
-                "&continue=https%3A%2F%2Fmusic.youtube.com%2F",
-            "https://music.youtube.com/",
-        ),
-        SPOTIFY(
-            "Sign in to Spotify",
-            "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F",
-            "https://open.spotify.com/",
-        ),
-    }
+    val available: Boolean get() = DesktopFxRuntime.available
 
-    /** Whether a sign-in window can be shown at all: it needs the JavaFX toolkit. */
-    val available: Boolean get() = DesktopPoTokenWebView.available
-
-    /** The music.youtube.com `Cookie` header, once the listener confirms the profile. */
-    suspend fun captureYouTube(): String = capture(Service.YOUTUBE_MUSIC)
-
-    /** The `sp_dc` cookie's value, taken as soon as Spotify sets it. */
-    suspend fun captureSpotify(): String = capture(Service.SPOTIFY)
-
-    private suspend fun capture(service: Service): String {
-        check(available) { "This desktop cannot show a sign-in window (JavaFX did not start)." }
+    suspend fun captureSpotify(): String {
+        check(available) { "Окно входа Spotify недоступно: JavaFX не запустился." }
+        DesktopWebCookies.install()
         return suspendCancellableCoroutine { continuation ->
             Platform.runLater {
-                val window = SignInWindow(service) { result ->
+                val window = SignInWindow { result ->
                     if (continuation.isActive) continuation.resumeWith(result)
                 }
                 continuation.invokeOnCancellation { Platform.runLater(window::cancel) }
@@ -67,67 +44,47 @@ internal object DesktopWebSignIn {
         }
     }
 
-    private const val SPOTIFY_COOKIE = "sp_dc"
+    private fun spotifySession(): String? = runCatching {
+        CookieHandler.getDefault()
+            .get(URI(SPOTIFY_URL), emptyMap())["Cookie"]
+            .orEmpty()
+            .joinToString("; ")
+            .split(';')
+            .map(String::trim)
+            .firstOrNull { it.substringBefore('=') == SPOTIFY_COOKIE }
+            ?.substringAfter('=')
+            ?.takeIf(String::isNotBlank)
+    }.getOrNull()
 
-    /** The cookies [service] would send, as a `Cookie` header value. */
-    private fun cookies(service: Service): String = runCatching {
-        CookieHandler.getDefault().get(URI(service.cookieUrl), emptyMap())["Cookie"].orEmpty().joinToString("; ")
-    }.getOrDefault("")
-
-    private fun youtubeSession(): String? =
-        cookies(Service.YOUTUBE_MUSIC).takeIf(DesktopBrowserCookies::hasSigningSecret)
-
-    private fun spotifySession(): String? = cookies(Service.SPOTIFY).split(';')
-        .map(String::trim)
-        .firstOrNull { it.substringBefore('=') == SPOTIFY_COOKIE }
-        ?.substringAfter('=')
-        ?.takeIf(String::isNotBlank)
-
-    /** One sign-in: a window that resolves [finish] once, with the session or a cancellation. */
     private class SignInWindow(
-        private val service: Service,
         private val finish: (Result<String>) -> Unit,
     ) {
         private val stage = Stage()
         private val root = BorderPane()
-        private val confirm = Button("Use this profile")
-        // The page's host, since the window has no address bar to show it.
         private val where = Label().apply { style = "-fx-text-fill: #aaaaaa;" }
         private var view: WebView? = null
         private var storage: Path? = null
         private var done = false
 
         init {
-            stage.title = service.title
-            val startOver = Button("Start over").apply { setOnAction { load() } }
+            stage.title = "Sign in to Spotify"
+            val startOver = javafx.scene.control.Button("Start over").apply { setOnAction { load() } }
             val bar = HBox(8.0, startOver, Region().also { HBox.setHgrow(it, Priority.ALWAYS) }, where)
             bar.padding = Insets(8.0)
-            if (service == Service.YOUTUBE_MUSIC) {
-                confirm.isDefaultButton = true
-                confirm.setOnAction { youtubeSession()?.let { complete(Result.success(it)) } }
-                bar.children += confirm
-            }
             root.bottom = bar
             stage.scene = Scene(root, 480.0, 760.0)
-            // Closing the window is the listener cancelling.
             stage.setOnHidden { cancel() }
             load()
         }
 
         fun show() = stage.show()
 
-        fun cancel() = complete(Result.failure(CancellationException("sign-in window closed")))
+        fun cancel() = complete(Result.failure(CancellationException("Spotify sign-in window closed")))
 
-        /**
-         * A clean start: an empty cookie jar and a new WebView with storage of its own. Clearing only
-         * the cookies is not enough to change account — Spotify also remembers the login in web
-         * storage — and starting over is how the listener picks another Google, Facebook or Apple
-         * account.
-         */
         private fun load() {
             discard()
             DesktopWebCookies.reset()
-            val folder = Files.createTempDirectory("rambox-sign-in-").also { storage = it }
+            val folder = Files.createTempDirectory("lumen-spotify-sign-in-").also { storage = it }
             val next = WebView().also { view = it }
             val engine = next.engine
             engine.userDataDirectory = folder.toFile()
@@ -135,45 +92,34 @@ internal object DesktopWebSignIn {
             engine.loadWorker.stateProperty().addListener { _, _, state ->
                 if (state == Worker.State.SUCCEEDED && view === next) onPage(engine.location.orEmpty())
             }
-            confirm.isDisable = true
             root.center = next
-            engine.load(service.startUrl)
+            engine.load("https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F")
         }
 
         private fun onPage(url: String) {
-            when (service) {
-                // Reaching YouTube Music only enables confirming: a multi-channel login may still be
-                // choosing its identity on this page.
-                Service.YOUTUBE_MUSIC ->
-                    confirm.isDisable = !url.startsWith("https://music.youtube.com") || youtubeSession() == null
-                Service.SPOTIFY -> if (url.startsWith("https://open.spotify.com")) {
-                    spotifySession()?.let { complete(Result.success(it)) }
-                }
+            if (url.startsWith(SPOTIFY_URL)) {
+                spotifySession()?.let { complete(Result.success(it)) }
             }
         }
 
         private fun complete(result: Result<String>) {
             if (done) return
             done = true
-            if (result.isSuccess) DesktopTrackLog.log("sign-in: ${service.name} session captured in the sign-in window")
+            if (result.isSuccess) DesktopTrackLog.log("sign-in: Spotify session captured in LUMEN")
             stage.close()
             discard()
-            // RamBox keeps its own copy of the session; the window's goes with it.
             DesktopWebCookies.reset()
             finish(result)
         }
 
         private fun hostOf(url: String): String = runCatching { URI(url).host }.getOrNull().orEmpty()
 
-        /** Stops the current page and deletes its storage. */
         private fun discard() {
             view?.engine?.load("about:blank")
             view = null
             storage?.toFile()?.let { folder ->
                 if (!folder.deleteRecursively()) {
-                    // The page may still hold its files open for a moment. Retry as the app exits;
-                    // a hard kill still leaves the folder behind.
-                    DesktopTrackLog.log("sign-in: could not delete ${folder.name} yet; removing it at exit")
+                    DesktopTrackLog.log("Spotify sign-in: could not delete ${folder.name} yet; removing it at exit")
                     Runtime.getRuntime().addShutdownHook(Thread { folder.deleteRecursively() })
                 }
             }
@@ -182,14 +128,7 @@ internal object DesktopWebSignIn {
     }
 }
 
-/**
- * The cookie jar every JavaFX WebView in the app uses, installed before the first one exists.
- *
- * JavaFX's HTTP2Loader builds one HttpClient with whatever [CookieHandler.getDefault] is at its first
- * request and keeps it, so replacing the default afterwards changes nothing for the WebView. This
- * wrapper stays the default and [reset] swaps what is inside it. The jar inside is JavaFX's own:
- * `java.net.CookieManager` drops cookies Spotify's login depends on.
- */
+/** A resettable cookie handler shared by JavaFX WebViews in this process. */
 internal object DesktopWebCookies : CookieHandler() {
     @Volatile
     private var jar: CookieHandler = com.sun.webkit.network.CookieManager()
