@@ -6031,7 +6031,7 @@ private fun DesktopSettingsScreen(
                     SettingsToggle(
                         DesktopStrings["d_tray_icon", "Tray icon"],
                         DesktopStrings[
-                            "d_show_lumen_in_the_system_tray_with_playback_controls",
+                            "d_show_rambox_in_the_system_tray_with_playback_controls",
                             "Show LUMEN in the system tray, with playback controls",
                         ],
                         trayIconEnabled,
@@ -6041,7 +6041,7 @@ private fun DesktopSettingsScreen(
                         SettingsToggle(
                             DesktopStrings["d_keep_playing_when_closed", "Keep playing when closed"],
                             DesktopStrings[
-                                "d_closing_the_window_leaves_lumen_in_the_tray_instead_o",
+                                "d_closing_the_window_leaves_rambox_in_the_tray_instead_o",
                                 "Closing the window leaves LUMEN in the tray instead of quitting",
                             ],
                             closeToTray,
