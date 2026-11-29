@@ -5,8 +5,8 @@ package com.music.rambox.data.sources
  *
  * Fixed and small on purpose. **[rank] is the order sources are tried** — see
  * `SourceRegistry.active()`, which sorts on it — so the sources a user added
- * come first, then the legacy built-in module kind, then JioSaavn, then
- * YouTube Music. Adding a source means adding a [MusicSource]
+ * come first, then the legacy built-in module kind, then Yandex Music,
+ * optional JioSaavn, and finally legacy YouTube Music. Adding a source means adding a [MusicSource]
  * implementation and an entry here, which is the point — every protocol the
  * app speaks is one someone can read in this repo, and a source can't teach
  * the app a new way to behave after it ships.
@@ -38,7 +38,8 @@ enum class SourceKind(
      * False for [YOUTUBE] as well, though it *is* warmed ahead of time — that
      * happens through its own read-ahead in
      * [AudioCache][com.music.rambox.playback.AudioCache], which speaks video
-     * ids directly and needs no cross-source match to find the track.
+     * ids directly and needs no cross-source match to find the track. Yandex
+     * is also quick enough for read-ahead when resolving an older catalogue id.
      */
     val worthPrefetching: Boolean = false,
     /**
@@ -127,6 +128,17 @@ enum class SourceKind(
         rank = 1,
     ),
 
+    YANDEX(
+        label = "Яндекс Музыка",
+        detail = "The primary LUMEN catalogue, with search, albums, artists, playlists and direct audio streaming.",
+        labels = listOf("Full catalogue", "OAuth", "Streaming"),
+        // The editor asks for an OAuth token rather than a server URL.
+        needsServer = true,
+        canServeLossless = false,
+        worthPrefetching = true,
+        rank = 2,
+    ),
+
     JIOSAAVN(
         label = "JioSaavn",
         detail = "Optional JioSaavn streams up to 320kbps AAC/MP4. Catalogue matching can select the wrong song.",
@@ -134,14 +146,12 @@ enum class SourceKind(
         needsServer = false,
         canServeLossless = false,
         worthPrefetching = true,
-        rank = 2,
+        rank = 3,
     ),
 
     /**
-     * The source the app was built on, listed here so it always has a fixed
-     * place: second, behind the module source. It cannot be removed — see
-     * [SourceRegistry]. Nothing else in the app can supply a home feed, a
-     * radio station or a related-tracks queue.
+     * Legacy adapter retained for older YouTube-origin tracks. New installs
+     * and upgraded source registries no longer seed this as a catalogue.
      */
     YOUTUBE(
         label = "YouTube Music",
@@ -150,7 +160,7 @@ enum class SourceKind(
         labels = listOf("Lossy", "Full catalogue", "Radio"),
         needsServer = false,
         canServeLossless = false,
-        rank = 3,
+        rank = 4,
     ),
     ;
 

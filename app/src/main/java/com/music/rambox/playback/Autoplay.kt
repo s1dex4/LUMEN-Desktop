@@ -6,8 +6,10 @@ import com.music.rambox.data.model.SearchFilter
 import com.music.rambox.data.model.SearchResult
 import com.music.rambox.data.model.QueueTier
 import com.music.rambox.data.model.Song
+import com.music.rambox.data.sources.SourceKind
 import com.music.rambox.data.sources.SourceRegistry
 import com.music.rambox.data.sources.TrackMatcher
+import com.music.rambox.data.sources.YandexMusicSource
 import com.music.rambox.playback.QueueCoordinator.asQueueEntry
 import kotlinx.coroutines.CancellationException
 
@@ -101,8 +103,16 @@ suspend fun loadAutoplayTracks(
     seedSong: Song,
     limit: Int = MAX_QUEUED_AUTOPLAY,
 ): Result<List<Song>> {
-    val seed = youtubeSeedFor(seedSong) ?: return Result.success(emptyList())
-    val related = YtMusicRepository.radio(seed).getOrElse { return Result.failure(it) }
+    val sourceTrack = SourceRegistry.parseTrackKey(seedSong.videoId)
+    val sourceConfig = sourceTrack?.let { SourceRegistry.config(it.first) }
+    val related = if (sourceConfig?.kind == SourceKind.YANDEX) {
+        val source = SourceRegistry.instance(sourceConfig.id) as? YandexMusicSource
+            ?: return Result.success(emptyList())
+        source.radio(sourceTrack.second).getOrElse { return Result.failure(it) }
+    } else {
+        val seed = youtubeSeedFor(seedSong) ?: return Result.success(emptyList())
+        YtMusicRepository.radio(seed).getOrElse { return Result.failure(it) }
+    }
     val extra = QueueBuilder.extend(existing, related, limit)
     if (extra.isEmpty()) return Result.success(emptyList())
 

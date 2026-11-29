@@ -6,6 +6,8 @@ import com.music.rambox.data.jiosaavn.prioritizeExplicit
 import com.music.rambox.data.jiosaavn.selectBestSaavnStream
 import com.music.rambox.data.model.Song
 import com.music.rambox.data.settings.AppSettings
+import com.music.rambox.data.settings.AudioQuality
+import com.music.rambox.data.settings.permits
 import com.music.rambox.data.sources.DeviceCodecs
 import com.music.rambox.data.sources.ModuleSource
 import com.music.rambox.data.sources.MusicSource
@@ -63,6 +65,26 @@ class SourcesTest {
     fun `plain video ids are not source keys`() {
         assertNull(SourceRegistry.parseTrackKey("dQw4w9WgXcQ"))
         assertNull(SourceRegistry.parseTrackKey(""))
+    }
+
+    @Test
+    fun `Yandex Music is seeded as the built-in catalogue and legacy YouTube is migrated out`() {
+        val stored = listOf(
+            SourceConfig(kind = SourceKind.YOUTUBE),
+            SourceConfig(kind = SourceKind.JIOSAAVN, enabled = true),
+        )
+
+        val migrated = SourceRegistry.sourcesForInit(stored, forceJioSaavnOff = true)
+
+        assertTrue(migrated.any { it.kind == SourceKind.YANDEX && it.enabled })
+        assertFalse(migrated.any { it.kind == SourceKind.YOUTUBE })
+        assertFalse(migrated.single { it.kind == SourceKind.JIOSAAVN }.enabled)
+    }
+
+    @Test
+    fun `Yandex Music remains available on capped mobile quality tiers`() {
+        assertTrue(AudioQuality.MEDIUM.permits(SourceKind.YANDEX))
+        assertTrue(AudioQuality.LOW.permits(SourceKind.YANDEX))
     }
 
     // ---- Format reporting ---------------------------------------------------
@@ -603,7 +625,8 @@ class SourcesTest {
         val sources = SourceRegistry.sourcesForInit(emptyList(), forceJioSaavnOff = true)
 
         assertFalse(sources.single { it.kind == SourceKind.JIOSAAVN }.enabled)
-        assertTrue(sources.single { it.kind == SourceKind.YOUTUBE }.enabled)
+        assertTrue(sources.single { it.kind == SourceKind.YANDEX }.enabled)
+        assertFalse(sources.any { it.kind == SourceKind.YOUTUBE })
     }
 
     @Test
@@ -1112,7 +1135,8 @@ class SourcesTest {
      * JioSaavn earns the speculative ask.
      */
     @Test
-    fun `only the quick source is worth resolving ahead of playback`() {
+    fun `only quick sources are worth resolving ahead of playback`() {
+        assertTrue(SourceKind.YANDEX.worthPrefetching)
         assertTrue(SourceKind.JIOSAAVN.worthPrefetching)
         assertFalse(SourceKind.MODULE.worthPrefetching)
         assertFalse(SourceKind.CUSTOM_MODULE.worthPrefetching)
