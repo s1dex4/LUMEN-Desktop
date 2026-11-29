@@ -3040,6 +3040,12 @@ private fun RamBoxApp(
                                 // property declared in another module.
                                 val browseId = item.browseId
                                 when {
+                                    song != null && yandexMusicConnected && shelfTitle == "Моя волна" -> {
+                                        // Home is the Yandex My Wave station, not
+                                        // just a static list of recommended tracks:
+                                        // selecting a seed starts the Rotor queue now.
+                                        startRadio(song)
+                                    }
                                     song != null -> playRadio(
                                         song,
                                         QueueSource(shelfTitle, PlaybackSourceType.HOME),
