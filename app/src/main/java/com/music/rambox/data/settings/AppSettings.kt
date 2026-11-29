@@ -31,9 +31,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
  * of the connection in force; the switches on the Sources screen are the
  * user's standing choice. Storing the first in the second lost the second.
  *
- * [SourceKind.YOUTUBE] is permitted on every rung: it is what [maxKbps]
- * caps, and it is the only source that can answer at all when the ones
- * above it are skipped.
+ * Yandex Music and legacy YouTube are permitted on every lossy rung: their
+ * own stream resolver applies [maxKbps], and they provide the built-in
+ * catalogue when higher-ranked personal sources are skipped.
  */
 fun AudioQuality.permits(kind: SourceKind): Boolean = when (this) {
     AudioQuality.LOSSLESS -> true
@@ -42,7 +42,8 @@ fun AudioQuality.permits(kind: SourceKind): Boolean = when (this) {
     // all of them before it answers, which is seconds spent to land on a
     // transcode JioSaavn already has at 320.
     AudioQuality.HIGH -> !kind.canServeLossless
-    AudioQuality.MEDIUM, AudioQuality.LOW -> kind == SourceKind.YOUTUBE
+    AudioQuality.MEDIUM, AudioQuality.LOW ->
+        kind == SourceKind.YANDEX || kind == SourceKind.YOUTUBE
 }
 
 /**
