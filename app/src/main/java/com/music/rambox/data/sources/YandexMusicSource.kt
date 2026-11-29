@@ -346,9 +346,9 @@ private object YandexMusicApi {
         runCatching {
             val batch = rotorBatchId?.let { "?batch-id=${enc(it)}" }.orEmpty()
             val payload = buildString {
-                append("{\"event\":").append(quoted(event))
-                append(",\"timestamp\":").append(quoted(java.time.Instant.now().toString()))
-                song?.let { append(",\"trackId\":").append(quoted(trackId(it.videoId))) }
+                append("{\"event\":").append(JsonPrimitive(event))
+                append(",\"timestamp\":").append(JsonPrimitive(java.time.Instant.now().toString()))
+                song?.let { append(",\"trackId\":").append(JsonPrimitive(trackId(it.videoId))) }
                 totalPlayedSeconds?.let { append(",\"totalPlayedSeconds\":").append(it.coerceAtLeast(0)) }
                 append("}")
             }
