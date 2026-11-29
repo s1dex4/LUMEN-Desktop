@@ -33,6 +33,8 @@ import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.time.Duration
+import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 import java.util.Base64
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -55,6 +57,7 @@ internal object YandexMusicClient {
 
     private val persistence get() = DesktopPersistence()
     private val json = Json { ignoreUnknownKeys = true }
+    private val waveBatchByTrack = ConcurrentHashMap<String, String>()
     private val http = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(15))
         .followRedirects(HttpClient.Redirect.NORMAL)
@@ -496,31 +499,59 @@ internal object YandexMusicClient {
         val response = apiJson(token, "/rotor/station/user:onyourwave/tracks$query")
             .objectOrEmpty()["result"].objectOrEmpty()
         val entries = response["sequence"].arrayOrEmpty()
+        val batchId = response.string("batchId")
         val songs = entries.mapNotNull { item ->
             val track = item.objectOrEmpty()["track"] ?: item
-            song(track)
+            song(track)?.also { resolved ->
+                if (!batchId.isNullOrBlank()) waveBatchByTrack[resolved.videoId] = batchId
+            }
         }
-        WaveBatch(songs, response.string("batchId"))
+        WaveBatch(songs, batchId)
     }
 
-    /** Sends the rotor event that lets My Wave learn from playback and skips. */
+    /** Sends one feedback event to the personalized My Wave station. */
     suspend fun waveFeedback(
-        event: String,
-        song: Song,
-        batchId: String?,
+        type: String,
+        song: Song? = null,
+        batchId: String? = song?.videoId?.let(waveBatchByTrack::get),
         totalPlayedSeconds: Int? = null,
+        from: String? = null,
     ): Result<Unit> = runCatching {
+        require(type in setOf("radioStarted", "trackStarted", "trackFinished", "skip")) {
+            "Неизвестный тип события радиостанции."
+        }
         val token = tokenOrNull() ?: error("Подключи аккаунт Яндекс Музыки.")
+        if (type != "radioStarted" && song == null) {
+            error("Для события $type нужен трек.")
+        }
+        val trackKey = song?.videoId
+        val effectiveBatch = batchId ?: trackKey?.let(waveBatchByTrack::get)
+        val query = effectiveBatch?.takeIf(String::isNotBlank)
+            ?.let { "?batch-id=${encode(it)}" }
+            .orEmpty()
         val body = buildString {
             append("{")
-            append("\"event\":\"${jsonEscape(event)}\",")
-            append("\"trackId\":\"${jsonEscape(trackId(song))}\"")
-            batchId?.let { append(",\"batchId\":\"${jsonEscape(it)}\"") }
-            totalPlayedSeconds?.let { append(",\"totalPlayedSeconds\":$it") }
+            append("\"type\":\"${jsonEscape(type)}\",")
+            append("\"timestamp\":\"${Instant.now()}\",")
+            song?.let {
+                append(",\"trackId\":\"${jsonEscape(feedbackTrackId(it))}\"")
+            }
+            from?.takeIf(String::isNotBlank)?.let {
+                append(",\"from\":\"${jsonEscape(it)}\"")
+            }
+            totalPlayedSeconds?.takeIf { it > 0 }?.let {
+                append(",\"totalPlayedSeconds\":$it")
+            }
             append("}")
         }
-        apiText(token, "/rotor/station/user:onyourwave/feedback", body)
+        apiText(token, "/rotor/station/user:onyourwave/feedback$query", body)
         Unit
+    }
+
+    /** Feedback IDs retain the album suffix when Yandex supplied one. */
+    private fun feedbackTrackId(song: Song): String {
+        val (id, albumId) = trackRef(song.videoId)
+        return if (albumId.isBlank()) id else "$id:$albumId"
     }
 
     private suspend fun accountStatus(token: String): Account {
