@@ -20,6 +20,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -696,20 +698,20 @@ internal object YandexMusicClient {
         totalPlayedSeconds: Int?,
         from: String?,
     ) {
-        val event = buildString {
-            append("{\"type\":\"${jsonEscape(type)}\",")
-            append("\"timestamp\":\"${Instant.now()}\",")
-            song?.let { append("\"trackId\":\"${jsonEscape(feedbackTrackId(it))}\",") }
-            totalPlayedSeconds?.takeIf { it > 0 }?.let { append("\"totalPlayedSeconds\":$it,") }
-            append("\"_end\":true}")
-        }.replace(",\"_end\":true", "")
-        val body = buildString {
-            append("{\"event\":$event")
-            batchId?.takeIf(String::isNotBlank)?.let { append(",\"batchId\":\"${jsonEscape(it)}\"") }
-            from?.takeIf(String::isNotBlank)?.let { append(",\"from\":\"${jsonEscape(it)}\"") }
-            append("}")
+        val event = buildJsonObject {
+            put("type", JsonPrimitive(type))
+            put("timestamp", JsonPrimitive(Instant.now().toString()))
+            song?.let { put("trackId", JsonPrimitive(feedbackTrackId(it))) }
+            totalPlayedSeconds?.takeIf { it > 0 }?.let {
+                put("totalPlayedSeconds", JsonPrimitive(it))
+            }
         }
-        apiText(token, "/rotor/session/${encode(sessionId)}/feedback", body)
+        val body = buildJsonObject {
+            put("event", event)
+            batchId?.takeIf(String::isNotBlank)?.let { put("batchId", JsonPrimitive(it)) }
+            from?.takeIf(String::isNotBlank)?.let { put("from", JsonPrimitive(it)) }
+        }
+        apiText(token, "/rotor/session/${encode(sessionId)}/feedback", body.toString())
     }
 
     /** Feedback IDs retain the album suffix when Yandex supplied one. */
