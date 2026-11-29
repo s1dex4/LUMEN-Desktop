@@ -69,8 +69,7 @@ dependencies {
 
     implementation(project(":shared"))
     implementation(project(":sharedUi"))
-    // BotGuard, for the PoTokens YouTube's web clients need: the phone runs it in an Android
-    // WebView, the desktop in JavaFX's (WebKit). Per-platform jars carry the natives.
+    // JavaFX WebView is used only for the optional Spotify sign-in window.
     val javafxClassifier = when (targetOs) {
         "windows" -> "win"
         "macos" -> if (isArm64) "mac-aarch64" else "mac"
