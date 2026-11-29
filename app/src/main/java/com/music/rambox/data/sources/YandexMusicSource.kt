@@ -118,6 +118,8 @@ class YandexMusicSource(
         )
     }
 
+    suspend fun history(): Result<List<Song>> = YandexMusicApi.history(token, configId)
+
     suspend fun library(): Result<LibraryPage> = YandexMusicApi.library(token, configId)
 
     suspend fun userPlaylists(): Result<List<UserPlaylist>> =
