@@ -45,7 +45,7 @@ internal fun DesktopYandexConnectDialog(
     var manualTokenMode by remember { mutableStateOf(false) }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!busy) onDismiss() },
         title = { Text("Яндекс Музыка") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -139,7 +139,12 @@ internal fun DesktopYandexConnectDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Закрыть") }
+            TextButton(
+                enabled = !busy || deviceAuthorization != null,
+                onClick = onDismiss,
+            ) {
+                Text(if (busy && deviceAuthorization != null) "Отменить вход" else "Закрыть")
+            }
         },
     )
 }
