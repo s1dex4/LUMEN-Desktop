@@ -496,7 +496,7 @@ private enum class DesktopRepeatMode {
 }
 
 @Composable
-fun RamBoxDesktopApp() {
+fun LumenDesktopApp() {
     val scope = rememberCoroutineScope()
     // Filled once the audio engine exists. Local playback helpers use this single hook so every
     // transport and queue gesture reaches Listen Together without duplicating protocol logic.
@@ -6031,7 +6031,7 @@ private fun DesktopSettingsScreen(
                     SettingsToggle(
                         DesktopStrings["d_tray_icon", "Tray icon"],
                         DesktopStrings[
-                            "d_show_rambox_in_the_system_tray_with_playback_controls",
+                            "d_show_lumen_in_the_system_tray_with_playback_controls",
                             "Show LUMEN in the system tray, with playback controls",
                         ],
                         trayIconEnabled,
@@ -6041,7 +6041,7 @@ private fun DesktopSettingsScreen(
                         SettingsToggle(
                             DesktopStrings["d_keep_playing_when_closed", "Keep playing when closed"],
                             DesktopStrings[
-                                "d_closing_the_window_leaves_rambox_in_the_tray_instead_o",
+                                "d_closing_the_window_leaves_lumen_in_the_tray_instead_o",
                                 "Closing the window leaves LUMEN in the tray instead of quitting",
                             ],
                             closeToTray,
@@ -6244,7 +6244,7 @@ private fun DesktopSettingsScreen(
 /** The line at the foot of the settings sheet, as Android has it. */
 @Composable
 private fun DesktopSettingsFooter(onLicenses: () -> Unit) {
-    val version = remember { System.getProperty("rambox.version") ?: "1.0" }
+    val version = remember { System.getProperty("rambox.version") ?: "0.1.0-dev" }
     val linkStyles = TextLinkStyles(
         style = SpanStyle(color = DesktopAccent, textDecoration = TextDecoration.Underline),
     )
