@@ -99,7 +99,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val authStore = AuthStore(app)
 
-    private val _signedIn = MutableStateFlow(authStore.isSignedIn)
+    /** The Yandex catalogue owns its own account session, independently of Google sign-in. */
+    private fun yandexSource(): YandexMusicSource? =
+        SourceRegistry.configs.value.firstOrNull {
+            it.kind == SourceKind.YANDEX && it.enabled && it.isComplete
+        }?.let { SourceRegistry.instance(it.id) as? YandexMusicSource }
+
+    private val _signedIn = MutableStateFlow(authStore.isSignedIn || yandexSource() != null)
     val signedIn: StateFlow<Boolean> = _signedIn.asStateFlow()
 
     private val _home = MutableStateFlow<UiState<List<HomeShelf>>>(UiState.Loading)
@@ -664,12 +670,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * registered, and people tap again.
      */
     fun setLike(videoId: String, status: LikeStatus) {
-        if (!requireSignIn()) return
+        val sourceTrack = SourceRegistry.parseTrackKey(videoId)
+        val yandexTrackSource = sourceTrack?.let { (configId, _) ->
+            SourceRegistry.active().firstOrNull { it.configId == configId } as? YandexMusicSource
+        }
+        if (yandexTrackSource == null && !requireSignIn()) return
         val previous = likeStatusOf(videoId)
         if (previous == status) return
         LikeState.set(videoId, status)
         viewModelScope.launch {
-            YtMusicRepository.rate(videoId, status).fold(
+            val result = if (yandexTrackSource != null && sourceTrack != null) {
+                yandexTrackSource.rate(sourceTrack.second, status == LikeStatus.LIKE)
+            } else {
+                YtMusicRepository.rate(videoId, status)
+            }
+            result.fold(
                 onSuccess = {
                     // Liked Music is now out of date either way.
                     libraryStale = true
@@ -892,7 +907,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val identity = listenerKey()
         _playlistsLoading.value = true
         viewModelScope.launch {
-            YtMusicRepository.userPlaylists().onSuccess { if (identity == listenerKey()) _playlists.value = it }
+            (yandexSource()?.userPlaylists() ?: YtMusicRepository.userPlaylists())
+                .onSuccess { if (identity == listenerKey()) _playlists.value = it }
             if (identity == listenerKey()) _playlistsLoading.value = false
         }
     }
@@ -1423,6 +1439,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         startSearchPipeline()
         startSuggestPipeline()
         startTypeaheadMediaPipeline()
+        viewModelScope.launch {
+            SourceRegistry.configs.drop(1).collect {
+                val yandex = yandexSource()
+                _signedIn.value = authStore.isSignedIn || yandex != null
+                if (yandex != null && _activeAccountId.value == null) {
+                    loadHome()
+                    loadLibrary()
+                    loadAccount()
+                    loadPlaylists()
+                } else if (yandex == null && !authStore.isSignedIn) {
+                    clearListenerState()
+                }
+            }
+        }
         loadHome()
         loadExplore()
         if (_signedIn.value) {
@@ -1495,7 +1525,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun loadAccount() {
         val identity = listenerKey()
         viewModelScope.launch {
-            val account = YtMusicRepository.account().getOrNull()
+            val account = yandexSource()?.account()?.getOrNull() ?: YtMusicRepository.account().getOrNull()
             if (identity != listenerKey()) return@launch
             _account.value = account
             // A channel picked in the in-app browser arrives as ids and nothing
@@ -1560,6 +1590,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun fetchExplore() {
+        if (yandexSource() != null) {
+            _explore.value = UiState.Error(text(R.string.nothing_to_explore))
+            return
+        }
         val state = YtMusicRepository.moodAndGenres().fold(
             onSuccess = { sections ->
                 if (sections.isEmpty()) {
@@ -1636,15 +1670,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         homeContinuation = null
         homeSeenTitles.clear()
         _homeLoadingMore.value = false
+        val yandex = yandexSource()
         _homeRecentlyPlayedLoading.value = _signedIn.value
-        // The core feed plus one browse per supplement. Recently played is left
-        // out: it has its own skeleton at the head of the page rather than the
-        // one at the tail.
-        _homePendingShelves.value = 1 + YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS.size
+        // The core feed plus optional YouTube supplements. Yandex's rotor is
+        // one complete personalised shelf and has no continuation token.
+        val supplements = if (yandex == null) YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS else emptyList()
+        _homePendingShelves.value = 1 + supplements.size
         viewModelScope.launch {
             launch {
                 try {
-                    YtMusicRepository.home()
+                    (yandex?.home() ?: YtMusicRepository.home())
                         .onSuccess { feed ->
                             if (!isCurrentHomeLoad(identity, generation)) return@onSuccess
                             homeContinuation = feed.continuation
@@ -1661,7 +1696,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             if (_signedIn.value) {
                 launch {
-                    YtMusicRepository.homeRecentlyPlayed()
+                    (yandex?.homeRecentlyPlayed() ?: YtMusicRepository.homeRecentlyPlayed())
                         .onSuccess { shelf ->
                             if (isCurrentHomeLoad(identity, generation)) {
                                 _homeRecentlyPlayedLoading.value = false
@@ -1673,7 +1708,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         }
                 }
             }
-            YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS.forEach { browseId ->
+            supplements.forEach { browseId ->
                 launch {
                     try {
                         YtMusicRepository.homeSupplement(browseId).onSuccess { shelves ->
@@ -1718,8 +1753,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Refreshes the core feed without blanking the current Play page first. */
     private suspend fun refreshHome(identity: String?) = coroutineScope {
-        val recent = if (_signedIn.value) async { YtMusicRepository.homeRecentlyPlayed() } else null
-        YtMusicRepository.home().onSuccess { feed ->
+        val yandex = yandexSource()
+        val recent = if (_signedIn.value) async {
+            yandex?.homeRecentlyPlayed() ?: YtMusicRepository.homeRecentlyPlayed()
+        } else null
+        (yandex?.home() ?: YtMusicRepository.home()).onSuccess { feed ->
             if (identity != listenerKey()) return@onSuccess
             homeContinuation = feed.continuation
             homeSeenTitles.clear()
@@ -1767,7 +1805,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun fetchLibrary(identity: String?) {
-        val next = YtMusicRepository.library().fold(
+        val next = (yandexSource()?.library() ?: YtMusicRepository.library()).fold(
             onSuccess = { page ->
                 // Liked Music is published with just its first page on the tab;
                 // the rest of the collection is synced into LikeState here, in
@@ -1821,7 +1859,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val identity = listenerKey()
         _history.value = UiState.Loading
         viewModelScope.launch {
-            val next = YtMusicRepository.history().fold(
+            val next = (yandexSource()?.let { it.history() } ?: YtMusicRepository.history()).fold(
                 onSuccess = { songs ->
                     if (songs.isEmpty()) UiState.Error(text(R.string.history_empty))
                     else UiState.Success(songs)
@@ -3209,9 +3247,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    private fun listenerKey(): String? = _activeAccountId.value?.let { accountId ->
-        _activeProfileId.value?.let { profileId -> "$accountId:$profileId" }
-    }
+    private fun listenerKey(): String? =
+        _activeAccountId.value?.let { accountId ->
+            _activeProfileId.value?.let { profileId -> "$accountId:$profileId" }
+        } ?: yandexSource()?.let { "yandex:${it.configId}" }
 
     private fun clearListenerState(restoreCached: Boolean = false) {
         _account.value = null
@@ -3244,6 +3283,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun reloadForAccount() {
         viewModelScope.launch {
+            if (yandexSource() != null) {
+                loadHome()
+                loadLibrary()
+                loadAccount()
+                loadPlaylists()
+                return@launch
+            }
             Innertube.ensureSessionScope()
             loadHome()
             loadLibrary()
