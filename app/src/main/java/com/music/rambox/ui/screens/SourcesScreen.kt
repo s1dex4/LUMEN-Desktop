@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -930,6 +931,7 @@ internal fun SourceEditorAlert(
 ) {
     val isNew = SourceRegistry.config(config.id) == null
     val isYandex = config.kind == SourceKind.YANDEX
+    val uriHandler = LocalUriHandler.current
     var baseUrl by remember { mutableStateOf(config.baseUrl) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
@@ -1027,7 +1029,7 @@ internal fun SourceEditorAlert(
             else -> config.displayName
         },
         description = if (isYandex) {
-            "Вставьте OAuth-токен Яндекс Музыки без префикса «OAuth». Токен будет сохранён в зашифрованном хранилище."
+            "Войдите в Яндекс и получите OAuth-токен по официальной инструкции. Скопируйте только значение access_token (после #access_token= и до следующего &). Не отправляйте токен другим людям — он даёт доступ к вашему аккаунту."
         } else {
             stringResource(R.string.addon_url_description)
         },
@@ -1046,5 +1048,9 @@ internal fun SourceEditorAlert(
         onSave = { run(thenSave = true) },
         onRemove = if (isNew || isYandex) null else onDelete,
         onDismiss = onDismiss,
+        helpLabel = if (isYandex) "Как получить токен" else null,
+        onHelp = if (isYandex) {
+            { uriHandler.openUri("https://yandex.ru/dev/id/doc/ru/tokens/debug-token") }
+        } else null,
     )
 }
