@@ -1033,20 +1033,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!requireSignIn()) return
         val name = title.trim().ifBlank { text(R.string.new_playlist) }
         viewModelScope.launch {
-            YtMusicRepository.createPlaylist(
-                title = name,
-                privacy = privacy,
-                videoIds = listOfNotNull(song?.videoId),
-            ).fold(
+            val yandex = yandexSource()
+            val createdResult = if (yandex != null) {
+                if (song != null) {
+                    Result.failure(UnsupportedOperationException("Создание плейлиста Яндекса вместе с добавлением трека пока не поддерживается."))
+                } else {
+                    yandex.createPlaylist(name, privacy)
+                }
+            } else {
+                YtMusicRepository.createPlaylist(
+                    title = name,
+                    privacy = privacy,
+                    videoIds = listOfNotNull(song?.videoId),
+                )
+            }
+            createdResult.fold(
                 onSuccess = { playlistId ->
+                    val yandexBrowseId = playlistId.takeIf { it.startsWith("ym:playlist:") }
+                    val rawPlaylistId = yandexBrowseId?.substringAfterLast(':') ?: playlistId
                     // Nothing to look up for a playlist this account has just
                     // made: it is the owner by construction, so its card is
                     // editable the moment it appears rather than one request
                     // after someone holds it.
-                    setPlaylistOwned("VL$playlistId", true)
-                    libraryStale = true
                     val created = UserPlaylist(
-                        playlistId = playlistId,
+                        playlistId = rawPlaylistId,
                         title = name,
                         // Only what this request itself establishes. Both
                         // surfaces that draw it leave a blank one out, so an
@@ -1054,7 +1064,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         // than a guess at what the feed will call it.
                         subtitle = if (song != null) "1 song" else "",
                         thumbnailUrl = song?.thumbnailUrl,
+                        browseIdOverride = yandexBrowseId,
                     )
+                    setPlaylistOwned(created.browseId, true)
                     // Drawn from what was just sent rather than waited for: the
                     // library feed does not have this playlist yet, and the
                     // fetch that used to run here answered without it — see
