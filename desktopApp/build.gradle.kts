@@ -591,3 +591,9 @@ compose.desktop {
     }
 
 }
+
+compose.resources {
+    publicResClass = true
+    packageOfResClass = "rambox.desktopapp.generated.resources"
+    generateResClass = always
+}
