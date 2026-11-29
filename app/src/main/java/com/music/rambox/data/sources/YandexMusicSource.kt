@@ -248,6 +248,28 @@ private object YandexMusicApi {
         }
     }
 
+    private suspend fun likedTracks(token: String, configId: String): List<Song> {
+        val uid = account(token).uid
+        val likesRoot = apiRequest(token, "/users/$uid/likes/tracks")
+        val entries = likesRoot.obj("result")?.obj("library")?.elements("tracks").orEmpty()
+        val ids = entries.mapNotNull { element ->
+            val item = element as? JsonObject
+            val idElement = item?.get("id") ?: element
+            val nested = idElement as? JsonObject
+            val rawId = when (idElement) {
+                is JsonObject -> idElement.string("id")
+                is JsonPrimitive -> idElement.contentOrNull
+                else -> null
+            }
+            val albumId = nested?.string("albumId") ?: item?.string("albumId")
+            if (!rawId.isNullOrBlank() && !albumId.isNullOrBlank()) "$rawId:$albumId" else rawId
+        }.filter { it.substringBefore(':').matches(Regex("\\d+")) }.distinct()
+        return ids.chunked(50).flatMap { batch ->
+            val query = batch.joinToString(",") { trackId(it) }
+            apiRequest(token, "/tracks?track-ids=${enc(query)}")
+                .array("result").orEmpty().mapNotNull { it.asTrack(configId) }
+        }
+    }
     suspend fun library(token: String, configId: String): Result<LibraryPage> = capture {
         val uid = account(token).uid
         val liked = likedTracks(token, configId)
