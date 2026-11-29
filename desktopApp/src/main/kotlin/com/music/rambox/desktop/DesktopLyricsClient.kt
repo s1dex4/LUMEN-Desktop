@@ -77,7 +77,13 @@ object DesktopLyricsClient {
         // A downloaded or local file carries its own words; asking servers for a string already
         // on disk is a round trip, and it is why a download showed nothing offline.
         val embedded = if (only == null) embedded(song) else null
-        val yandex = if (embedded == null && only == null && song.videoId.startsWith("yandex:")) {
+        val yandex = if (
+            embedded == null &&
+            only == null &&
+            song.localUri == null &&
+            song.localPath == null &&
+            !song.isVideo
+        ) {
             yandexLyrics(song)
         } else {
             null
@@ -110,14 +116,17 @@ object DesktopLyricsClient {
 
     /** Yandex catalogue lyrics: synced LRC first, then an explicitly unsynced text fallback. */
     private suspend fun yandexLyrics(song: Song): DesktopLyrics? {
-        val synced = YandexMusicClient.lyrics(song, "LRC").getOrNull()
+        // Old queues and third-party sources may carry non-Yandex IDs. Resolve the matching
+        // catalogue entry first so lyrics are requested with Yandex's numeric track ID.
+        val yandexSong = DesktopSourceRegistry.yandexIdentity(song) ?: return null
+        val synced = YandexMusicClient.lyrics(yandexSong, "LRC").getOrNull()
             ?.let(LrcLib::parseLrc)
             ?.takeIf { lines -> lines.any { it.text.isNotBlank() } }
         if (synced != null) {
             return DesktopLyrics("Яндекс Музыка · синхронизированный текст", synced.withBackgroundVocals())
         }
 
-        val plain = YandexMusicClient.lyrics(song, "TEXT").getOrNull()
+        val plain = YandexMusicClient.lyrics(yandexSong, "TEXT").getOrNull()
             ?.lineSequence()
             ?.map { it.trim() }
             ?.filter { it.isNotBlank() }
