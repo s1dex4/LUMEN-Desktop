@@ -213,3 +213,42 @@ jobs:
       - run: go build ./...
       - run: go vet ./...
       - run: go test ./...
+
+  windows-preview:
+    name: Windows · Preview artifact
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Write local.properties
+        shell: bash
+        run: |
+          echo "LASTFM_API_KEY=${{ secrets.LASTFM_API_KEY }}" > local.properties
+          echo "LASTFM_SECRET=${{ secrets.LASTFM_SECRET }}" >> local.properties
+
+      - name: Build Windows distributable
+        run: .\\gradlew.bat :desktopApp:createDistributable
+
+      - name: Verify packaged app
+        shell: bash
+        run: |
+          jar=$(ls desktopApp/build/compose/binaries/main/app/LUMEN/app/desktopApp*.jar)
+          jar tf "$jar" | grep -q 'native/rambox_analysis.dll'
+          jar tf "$jar" | grep -q 'models/.*\\.onnx'
+          jar tf "$jar" | grep -q 'native/rambox_smtc.dll'
+
+      - name: Upload Windows x64 app
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumen-windows-x64-explore-fix
+          path: desktopApp/build/compose/binaries/main/app/LUMEN/
+          if-no-files-found: error
+          retention-days: 30
