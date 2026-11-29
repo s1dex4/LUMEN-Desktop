@@ -37,6 +37,7 @@ import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.Base64
+import java.util.UUID
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -55,6 +56,10 @@ internal object YandexMusicClient {
     private const val MP3_SIGN_KEY = "XGRlBW9FXlekgbPrRHuSiA"
     private const val USER_AGENT = "LUMEN Desktop/1.0"
     private const val SECRET_ACCOUNT = "yandex-music"
+    // Public OAuth Device Flow credentials used by Yandex Music Android clients.
+    private const val OAUTH_CLIENT_ID = "23cabbbdc6cd418abb4b39c32c41195d"
+    private const val OAUTH_CLIENT_SECRET = "53bc75238f0c4d08a118e51fe9203300"
+    private const val OAUTH_BASE_URL = "https://oauth.yandex.ru"
 
     private val persistence get() = DesktopPersistence()
     private val json = Json { ignoreUnknownKeys = true }
@@ -68,6 +73,14 @@ internal object YandexMusicClient {
         .build()
 
     data class Account(val uid: String, val login: String, val displayName: String)
+
+    data class DeviceAuthorization(
+        val deviceCode: String,
+        val userCode: String,
+        val verificationUrl: String,
+        val expiresInSeconds: Int,
+        val intervalSeconds: Int,
+    )
 
     data class WaveBatch(
         val songs: List<Song>,
@@ -83,6 +96,72 @@ internal object YandexMusicClient {
     )
 
     fun isConnected(): Boolean = tokenOrNull() != null
+
+    /** Starts Yandex OAuth Device Flow and returns the short code shown to the user. */
+    suspend fun requestDeviceAuthorization(): Result<DeviceAuthorization> = runCatching {
+        val fields = mapOf(
+            "client_id" to OAUTH_CLIENT_ID,
+            "device_id" to UUID.randomUUID().toString().replace("-", "").take(10),
+            "device_name" to "LUMEN Desktop",
+        )
+        val response = oauthPost("/device/code", fields)
+        if (response.statusCode() !in 200..299) error(oauthError(response.body(), response.statusCode()))
+        val body = json.parseToJsonElement(response.body()).objectOrEmpty()
+        DeviceAuthorization(
+            deviceCode = body.string("device_code") ?: error("Яндекс не вернул код устройства."),
+            userCode = body.string("user_code") ?: error("Яндекс не вернул код подтверждения."),
+            verificationUrl = body.string("verification_url") ?: "https://oauth.yandex.ru/authorize/device",
+            expiresInSeconds = body["expires_in"]?.jsonPrimitive?.intOrNull ?: 300,
+            intervalSeconds = body["interval"]?.jsonPrimitive?.intOrNull ?: 5,
+        )
+    }
+
+    /** Polls Device Flow once. A null result means the user has not approved the request yet. */
+    suspend fun pollDeviceAuthorization(deviceCode: String): Result<Account?> = runCatching {
+        val response = oauthPost(
+            "/token",
+            mapOf(
+                "grant_type" to "device_code",
+                "code" to deviceCode,
+                "client_id" to OAUTH_CLIENT_ID,
+                "client_secret" to OAUTH_CLIENT_SECRET,
+            ),
+        )
+        val payload = runCatching { json.parseToJsonElement(response.body()).objectOrEmpty() }.getOrNull()
+        if (response.statusCode() !in 200..299) {
+            val errorCode = payload?.string("error").orEmpty()
+            if (errorCode == "authorization_pending") return@runCatching null
+            if (errorCode == "slow_down") return@runCatching null
+            error(payload?.string("error_description") ?: oauthError(response.body(), response.statusCode()))
+        }
+        val accessToken = payload?.string("access_token")?.takeIf(String::isNotBlank)
+            ?: error("Яндекс не вернул OAuth-токен.")
+        val account = accountStatus(accessToken)
+        storeToken(accessToken)
+        account
+    }
+
+    private suspend fun oauthPost(path: String, fields: Map<String, String>): HttpResponse<String> =
+        withContext(Dispatchers.IO) {
+            val body = fields.entries.joinToString("&") { (key, value) ->
+                "${encode(key)}=${encode(value)}"
+            }
+            val request = HttpRequest.newBuilder(URI.create(OAUTH_BASE_URL + path))
+                .timeout(Duration.ofSeconds(20))
+                .header("Accept", "application/json")
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .header("User-Agent", USER_AGENT)
+                .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
+                .build()
+            http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+        }
+
+    private fun oauthError(body: String, status: Int): String {
+        val parsed = runCatching { json.parseToJsonElement(body).objectOrEmpty() }.getOrNull()
+        val description = parsed?.string("error_description") ?: parsed?.string("error")
+        return description?.takeIf(String::isNotBlank)
+            ?: "Яндекс OAuth вернул HTTP $status."
+    }
 
     /**
      * Checks a user-supplied OAuth token before keeping it. Saving is OS-backed:
@@ -101,6 +180,10 @@ internal object YandexMusicClient {
         if (DesktopPlatform.isLinux) {
             DesktopSecretStore.remove(secretAttributes())
         }
+        waveBatchByTrack.clear()
+        waveSessionByTrack.clear()
+        waveStartedSessions.clear()
+        waveSessions.clear()
     }
 
     suspend fun validateSavedToken(): Result<Account> = runCatching {
