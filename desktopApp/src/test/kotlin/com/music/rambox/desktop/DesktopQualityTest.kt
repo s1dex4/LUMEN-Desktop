@@ -18,7 +18,7 @@ class DesktopQualityTest {
         assertFalse(DesktopAudioQuality.HIGH.permits(DesktopSourceKind.ADDON))
         assertFalse(DesktopAudioQuality.HIGH.permits(DesktopSourceKind.CUSTOM_MODULE))
         assertTrue(DesktopAudioQuality.HIGH.permits(DesktopSourceKind.JIOSAAVN))
-        // The lower rungs are YouTube's own ladder and nothing else.
+        // The lower rungs are Yandex Music's bitrate ladder and nothing else.
         listOf(DesktopAudioQuality.MEDIUM, DesktopAudioQuality.LOW).forEach { rung ->
             assertFalse(rung.permits(DesktopSourceKind.ADDON), rung.name)
             assertFalse(rung.permits(DesktopSourceKind.JIOSAAVN), rung.name)
@@ -26,11 +26,10 @@ class DesktopQualityTest {
     }
 
     @Test
-    fun youtubeAnswersOnEveryRung() {
-        // It is what the cap applies to, and the only source that can answer at all when the ones
-        // above it are skipped.
+    fun yandexAnswersOnEveryRung() {
+        // It is the built-in music source and the one with the configurable bitrate ceiling.
         DesktopAudioQuality.entries.forEach {
-            assertTrue(it.permits(DesktopSourceKind.YOUTUBE), it.name)
+            assertTrue(it.permits(DesktopSourceKind.YANDEX), it.name)
         }
     }
 

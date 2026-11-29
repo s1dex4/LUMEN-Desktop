@@ -7,7 +7,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 val appVersion: String = providers.gradleProperty("rambox.version").orNull
     ?.removePrefix("v")
     ?.takeIf { it.isNotBlank() }
-    ?: "1.0"
+    ?: "0.1.0-alpha.1"
 
 /** Which platform this build is *for*, which is the host unless told otherwise. */
 val hostIsWindows = System.getProperty("os.name").contains("Windows", ignoreCase = true)
@@ -429,7 +429,7 @@ val windowsPortableAssemble by tasks.registering {
                 appendLine("set \"HERE=%~dp0\"")
                 appendLine("set \"RUNNER=java\"")
                 appendLine("if defined JAVA_HOME set \"RUNNER=%JAVA_HOME%\\bin\\java\"")
-                append("\"%RUNNER%\" -Drambox.version=$version")
+                append("\"%RUNNER%\" -Dlumen.version=$version")
                 if (moduleIndex.isNotBlank()) append(" -Drambox.module.index=$moduleIndex")
                 if (lastfmKey.isNotBlank() && lastfmSharedSecret.isNotBlank()) {
                     append(" -Drambox.lastfm.key=$lastfmKey -Drambox.lastfm.secret=$lastfmSharedSecret")
@@ -483,7 +483,7 @@ val windowsPortable by tasks.registering(Zip::class) {
     description = "Zips the portable Windows folder for copying to a Windows machine."
     dependsOn(windowsPortableAssemble)
     from(windowsPortableDir)
-    archiveFileName.set("RamBox-$appVersion-windows-portable.zip")
+    archiveFileName.set("LUMEN-$appVersion-windows-portable.zip")
     destinationDirectory.set(layout.buildDirectory.dir("distributions"))
     doLast { logger.lifecycle("windowsPortable: ${archiveFile.get().asFile.absolutePath}") }
 }
@@ -498,7 +498,7 @@ compose.desktop {
         mainClass = composeMainClass
         jvmArgs("-Xmx512m")
         jvmArgs("-XX:+UseG1GC", "-XX:G1PeriodicGCInterval=20000", "-XX:G1PeriodicGCSystemLoadThreshold=0")
-        jvmArgs("-Drambox.version=$appVersion")
+        jvmArgs("-Dlumen.version=$appVersion")
         if (desktopModuleIndexUrl.isNotBlank()) {
             jvmArgs("-Drambox.module.index=$desktopModuleIndexUrl")
         }
@@ -525,11 +525,11 @@ compose.desktop {
                 TargetFormat.Deb,
                 TargetFormat.Rpm,
             )
-            packageName = "RamBox"
+            packageName = "LUMEN"
             packageVersion = nativePackageVersion
-            description = if (targetOs == "windows") "RamBox" else "Aesthetic YouTube Music client"
-            vendor = "RamBox contributors"
-            copyright = "Copyright © 2026 RamBox contributors"
+            description = if (targetOs == "windows") "LUMEN — Yandex Music desktop player" else "LUMEN — Yandex Music desktop player"
+            vendor = "LUMEN contributors"
+            copyright = "Copyright © 2026 LUMEN contributors"
 
             modules(
                 "java.base",
@@ -557,7 +557,7 @@ compose.desktop {
 
             macOS {
                 iconFile.set(project.file("packaging/icons/AppIcon.icns"))
-                bundleID = "com.music.rambox"
+                bundleID = "com.music.lumen"
                 appCategory = "public.app-category.music"
                 dockName = "RamBox"
                 infoPlist {

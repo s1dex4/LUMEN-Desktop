@@ -34,7 +34,7 @@ class DesktopSourceParityTest {
     @Test
     fun `malformed module track ids are rejected`() {
         assertNull(DesktopModuleSource.parseTrack("module:"))
-        assertNull(DesktopModuleSource.parseTrack("youtube-video-id"))
+        assertNull(DesktopModuleSource.parseTrack("ym:123456"))
     }
 
     @Test
@@ -45,7 +45,7 @@ class DesktopSourceParityTest {
                 DesktopSourceKind.CUSTOM_MODULE,
                 DesktopSourceKind.MODULE,
                 DesktopSourceKind.JIOSAAVN,
-                DesktopSourceKind.YOUTUBE,
+                DesktopSourceKind.YANDEX,
             ),
             DesktopSourceKind.entries,
         )
