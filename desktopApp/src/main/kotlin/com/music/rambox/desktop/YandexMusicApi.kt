@@ -7,6 +7,8 @@ import com.music.rambox.data.model.BrowseType
 import com.music.rambox.data.model.HomeFeed
 import com.music.rambox.data.model.HomeShelf
 import com.music.rambox.data.model.LibraryPage
+import com.music.rambox.data.model.MoodGenre
+import com.music.rambox.data.model.MoodGenreSection
 import com.music.rambox.data.model.PlaylistPrivacy
 import com.music.rambox.data.model.SearchFilter
 import com.music.rambox.data.model.SearchResult
@@ -99,6 +101,7 @@ internal object YandexMusicApi {
             }
             persistence.saveString(ACCOUNT_NAME_KEY, verified.name)
             _account.value = verified
+            exploreShelvesCache.clear()
             DesktopTrackLog.log("Yandex Music connected as ${verified.name}")
             verified
         }
@@ -108,6 +111,7 @@ internal object YandexMusicApi {
         clearToken()
         _account.value = null
         rotorBatchId = null
+        exploreShelvesCache.clear()
         DesktopTrackLog.log("Yandex Music disconnected")
     }
 
@@ -306,13 +310,223 @@ internal object YandexMusicApi {
 
     val HOME_SUPPLEMENT_BROWSE_IDS: List<String> get() = emptyList()
 
-    suspend fun moodAndGenres() = Result.success(emptyList<com.music.rambox.data.model.MoodGenreSection>())
+    private val exploreShelvesCache = java.util.concurrent.ConcurrentHashMap<String, List<HomeShelf>>()
 
-    suspend fun moodGenreShelves(@Suppress("UNUSED_PARAMETER") browseId: String, @Suppress("UNUSED_PARAMETER") params: String?) =
-        Result.success(emptyList<HomeShelf>())
+    /**
+     * Desktop Explore used to return an empty list here, which made the page look
+     * as if Yandex had no discovery feed. Keep the categories local and resolve
+     * their contents lazily from the signed-in Yandex account when opened.
+     */
+    suspend fun moodAndGenres(): Result<List<MoodGenreSection>> = runCatching {
+        activeToken()
+        listOf(
+            MoodGenreSection(
+                title = "Для тебя",
+                items = listOf(
+                    MoodGenre("Плейлист дня", "ym:explore:daily", null),
+                    MoodGenre("Тайник", "ym:explore:stash", null),
+                    MoodGenre("Премьера", "ym:explore:premiere", null),
+                    MoodGenre("Дежавю", "ym:explore:dejavu", null),
+                    MoodGenre("Подкасты недели", "ym:explore:podcasts", null),
+                ),
+            ),
+            MoodGenreSection(
+                title = "Открывай музыку",
+                items = listOf(
+                    MoodGenre("Тренды и новинки", "ym:explore:trends", null),
+                    MoodGenre("Новые плейлисты", "ym:explore:playlists", null),
+                    MoodGenre("Рекомендации", "ym:explore:recommendations", null),
+                    MoodGenre("Хиты России", "ym:explore:hits", null),
+                    MoodGenre("Мировой чарт", "ym:explore:world", null),
+                    MoodGenre("Радио по трекам", "ym:explore:radio", null),
+                ),
+            ),
+        )
+    }
 
-    suspend fun moodGenreArtwork(@Suppress("UNUSED_PARAMETER") browseId: String, @Suppress("UNUSED_PARAMETER") params: String?) =
-        Result.success<String?>(null)
+    suspend fun moodGenreShelves(
+        browseId: String,
+        @Suppress("UNUSED_PARAMETER") params: String?,
+    ): Result<List<HomeShelf>> = runCatching {
+        exploreShelvesCache[browseId] ?: loadExploreShelves(activeToken(), browseId)
+            .also { exploreShelvesCache[browseId] = it }
+    }
+
+    suspend fun moodGenreArtwork(
+        browseId: String,
+        params: String?,
+    ): Result<String?> = moodGenreShelves(browseId, params).map { shelves ->
+        shelves.asSequence()
+            .flatMap { it.items.asSequence() }
+            .mapNotNull { it.thumbnailUrl }
+            .firstOrNull()
+    }
+
+    private suspend fun loadExploreShelves(token: String, browseId: String): List<HomeShelf> {
+        val shelves = when (browseId) {
+            "ym:explore:hits", "ym:explore:radio", "ym:explore:world" -> {
+                val world = browseId == "ym:explore:world"
+                val chart = request(token, "/landing3/chart/${if (world) "world" else "russia"}")
+                    .obj("result") ?: error("Яндекс не вернул чарт.")
+                val rows = (chart.obj("chart") ?: chart).array("tracks").orEmpty()
+                val songs = rows.mapNotNull { (it.obj("track") ?: it).asTrack() }
+                require(songs.isNotEmpty()) { "Яндекс пока не вернул треки чарта." }
+                listOf(
+                    HomeShelf(
+                        title = when (browseId) {
+                            "ym:explore:radio" -> "Радио по трекам"
+                            "ym:explore:world" -> "Мировой чарт"
+                            else -> "Хиты России"
+                        },
+                        subtitle = when (browseId) {
+                            "ym:explore:radio" -> "Выбери трек и запусти персональную волну"
+                            "ym:explore:world" -> "Популярные треки со всего мира"
+                            else -> "Популярные треки в России"
+                        },
+                        items = songs.map { ShelfItem(it.title, it.artist, it.thumbnailUrl, it.videoId, null) },
+                    ),
+                )
+            }
+            "ym:explore:daily" -> listOf(personalPlaylistShelf(token, "daily", "Плейлист дня"))
+            "ym:explore:stash" -> listOf(personalPlaylistShelf(token, "missedLikes", "Тайник"))
+            "ym:explore:premiere" -> listOf(personalPlaylistShelf(token, "recentTracks", "Премьера"))
+            "ym:explore:dejavu" -> listOf(personalPlaylistShelf(token, "neverHeard", "Дежавю"))
+            "ym:explore:podcasts" -> listOf(personalPlaylistShelf(token, "podcasts", "Подкасты недели"))
+            "ym:explore:recommendations" -> loadRecommendationShelves(token)
+            "ym:explore:trends" -> loadNewReleaseShelves(token)
+            "ym:explore:playlists" -> loadNewPlaylistShelves(token)
+            else -> error("Неизвестный раздел Explore Яндекс Музыки.")
+        }.filter { it.items.isNotEmpty() }
+        require(shelves.isNotEmpty()) { "Яндекс пока не вернул содержимое этого раздела." }
+        return shelves
+    }
+
+    private suspend fun personalPlaylistShelf(
+        token: String,
+        kind: String,
+        fallbackTitle: String,
+    ): HomeShelf {
+        val generated = request(token, "/playlists/personal/${enc(kind)}").obj("result")
+            ?: error("Яндекс не вернул плейлист «$fallbackTitle».")
+        if (generated.boolean("ready") == false) {
+            error("Яндекс ещё формирует плейлист «$fallbackTitle». Попробуйте позже.")
+        }
+        val playlist = generated.obj("data")
+            ?: error("Плейлист «$fallbackTitle» пока недоступен для этого аккаунта.")
+        val title = playlist.string("title")?.takeIf(String::isNotBlank) ?: fallbackTitle
+        val count = playlist.int("trackCount") ?: playlist.array("tracks").orEmpty().size
+        return HomeShelf(
+            title = fallbackTitle,
+            subtitle = generated.string("previewDescription") ?: "Персональная подборка Яндекс Музыки",
+            items = listOf(
+                ShelfItem(
+                    title = title,
+                    subtitle = "$count треков",
+                    thumbnailUrl = playlist.coverUrl(),
+                    videoId = null,
+                    browseId = "ym:generated:$kind",
+                ),
+            ),
+        )
+    }
+
+    private suspend fun loadRecommendationShelves(token: String): List<HomeShelf> {
+        val uid = _account.value?.uid ?: accountFor(token).uid
+        val landing = request(
+            token,
+            "/landing3?blocks=personalplaylists,playlists,albums,new-playlists,new-releases&eitherUserId=${enc(uid)}",
+        ).obj("result") ?: error("Яндекс не вернул рекомендации.")
+        val blocks = landing.array("blocks").orEmpty()
+        return blocks.mapNotNull { block ->
+            val title = block.string("title")?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            val entities = (block["entities"] as? JsonArray).orEmpty()
+            val items = entities.mapNotNull { entity ->
+                val data = entity.obj("data") ?: return@mapNotNull null
+                when (entity.string("type")) {
+                    "personal-playlist" -> {
+                        val playlist = data.obj("data") ?: return@mapNotNull null
+                        val generatedType = data.string("type") ?: return@mapNotNull null
+                        val personalId = if (generatedType == "playlistOfTheDay") "daily" else generatedType
+                        if (personalId !in setOf("daily", "missedLikes", "recentTracks", "neverHeard", "podcasts", "origin")) {
+                            return@mapNotNull null
+                        }
+                        ShelfItem(
+                            title = playlist.string("title") ?: "Персональная подборка",
+                            subtitle = "${playlist.int("trackCount") ?: 0} треков",
+                            thumbnailUrl = playlist.coverUrl(),
+                            videoId = null,
+                            browseId = "ym:generated:$personalId",
+                        )
+                    }
+                    "playlist" -> {
+                        val uidValue = data.string("uid") ?: return@mapNotNull null
+                        val kind = data.string("kind") ?: return@mapNotNull null
+                        ShelfItem(
+                            title = data.string("title") ?: "Плейлист",
+                            subtitle = "${data.int("trackCount") ?: 0} треков",
+                            thumbnailUrl = data.coverUrl(),
+                            videoId = null,
+                            browseId = "ym:playlist:$uidValue:$kind",
+                        )
+                    }
+                    "album" -> {
+                        val id = data.string("id") ?: return@mapNotNull null
+                        ShelfItem(
+                            title = data.string("title") ?: "Альбом",
+                            subtitle = data.artistNames(),
+                            thumbnailUrl = data.coverUrl(),
+                            videoId = null,
+                            browseId = "ym:album:$id",
+                        )
+                    }
+                    else -> null
+                }
+            }
+            if (items.isEmpty()) null else HomeShelf(title, items)
+        }
+    }
+
+    private suspend fun loadNewReleaseShelves(token: String): List<HomeShelf> {
+        val landing = request(token, "/landing3/new-releases").obj("result")
+            ?: error("Яндекс не вернул новые релизы.")
+        val ids = (landing["newReleases"] as? JsonArray).orEmpty()
+            .mapNotNull { it.jsonPrimitive.contentOrNull }
+            .filter { it.matches(Regex("\\d+")) }
+            .distinct()
+            .take(12)
+        val items = ids.mapNotNull { id ->
+            val album = runCatching { request(token, "/albums/$id/with-tracks").obj("result") }.getOrNull()
+                ?: return@mapNotNull null
+            ShelfItem(
+                title = album.string("title") ?: "Новый релиз",
+                subtitle = album.artistNames(),
+                thumbnailUrl = album.coverUrl(),
+                videoId = null,
+                browseId = "ym:album:$id",
+            )
+        }
+        return listOf(HomeShelf("Новые релизы", items))
+    }
+
+    private suspend fun loadNewPlaylistShelves(token: String): List<HomeShelf> {
+        val landing = request(token, "/landing3/new-playlists").obj("result")
+            ?: error("Яндекс не вернул новые плейлисты.")
+        val rows = landing.array("newPlaylists").orEmpty().take(12)
+        val items = rows.mapNotNull { row ->
+            val uid = row.string("uid") ?: return@mapNotNull null
+            val kind = row.string("kind") ?: return@mapNotNull null
+            val playlist = runCatching { request(token, "/users/$uid/playlists/$kind").obj("result") }.getOrNull()
+                ?: return@mapNotNull null
+            ShelfItem(
+                title = playlist.string("title") ?: "Плейлист",
+                subtitle = "${playlist.int("trackCount") ?: 0} треков",
+                thumbnailUrl = playlist.coverUrl(),
+                videoId = null,
+                browseId = "ym:playlist:$uid:$kind",
+            )
+        }
+        return listOf(HomeShelf("Новые плейлисты", items))
+    }
 
     suspend fun myWave(seedTrackId: String? = null): Result<List<Song>> = runCatching {
         val token = activeToken()
@@ -426,6 +640,17 @@ internal object YandexMusicApi {
                 require(parts.size == 4) { "Неверная ссылка на плейлист." }
                 val uid = parts[2]
                 result = request(token, "/users/$uid/playlists/$id").obj("result") ?: JsonObject(emptyMap())
+                rawTracks = result.array("tracks").orEmpty().mapNotNull { it.obj("track") ?: it }
+                type = BrowseType.PLAYLIST
+            }
+            "generated" -> {
+                val generated = request(token, "/playlists/personal/${enc(id)}").obj("result")
+                    ?: error("Яндекс не вернул персональный плейлист.")
+                if (generated.boolean("ready") == false) {
+                    error("Яндекс ещё формирует эту персональную подборку. Попробуйте позже.")
+                }
+                result = generated.obj("data")
+                    ?: error("Эта персональная подборка пока недоступна для аккаунта.")
                 rawTracks = result.array("tracks").orEmpty().mapNotNull { it.obj("track") ?: it }
                 type = BrowseType.PLAYLIST
             }
