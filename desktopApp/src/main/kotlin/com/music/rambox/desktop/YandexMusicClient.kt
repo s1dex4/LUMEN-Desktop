@@ -665,13 +665,13 @@ internal object YandexMusicClient {
             runCatching { postWaveFeedback(token, sessionId, "radioStarted", null, effectiveBatch, null, from ?: "desktop-lumen") }
                 .onFailure { waveStartedSessions.remove(sessionId) }
         }
-        postWaveFeedback(token, sessionId, type, song, effectiveBatch, totalPlayedSeconds, from)
         if (type == "trackFinished" || type == "skip") {
             song?.let { completed ->
                 val trackRef = feedbackTrackId(completed)
                 if (trackRef !in context.playedTrackIds) context.playedTrackIds.add(trackRef)
             }
         }
+        postWaveFeedback(token, sessionId, type, song, effectiveBatch, totalPlayedSeconds, from)
         if (type == "radioStarted") waveStartedSessions.add(sessionId)
         Unit
     }
