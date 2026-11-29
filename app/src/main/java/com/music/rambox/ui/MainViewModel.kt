@@ -1404,6 +1404,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun resolvePlaylistOwnership(browseId: String?) {
         if (!_signedIn.value || browseId == null) return
+        if (browseId.startsWith("ym:playlist:") && yandexSource() != null) {
+            setPlaylistOwned(browseId, true)
+            return
+        }
         if (browseId in _playlistOwned.value || browseId in ownershipInFlight) return
         if (_playlists.value.none { it.browseId == browseId }) return
         ownershipInFlight += browseId
