@@ -1,6 +1,13 @@
 package com.music.rambox.desktop
 
 import com.music.rambox.data.model.ArtistRef
+import com.music.rambox.data.model.ArtistPage
+import com.music.rambox.data.model.HomeFeed
+import com.music.rambox.data.model.HomeShelf
+import com.music.rambox.data.model.LibraryPage
+import com.music.rambox.data.model.LikeStatus
+import com.music.rambox.data.model.PlaylistPrivacy
+import com.music.rambox.data.model.ShelfItem
 import com.music.rambox.data.model.BrowseItem
 import com.music.rambox.data.model.BrowseType
 import com.music.rambox.data.model.SearchFilter
@@ -119,6 +126,176 @@ internal object YandexMusicClient {
                 addAll(browseResults(result[type + "s"], browseType, type))
             }
         }
+    }
+
+    /** The home feed is built around the account's personalised My Wave station. */
+    suspend fun home(): Result<HomeFeed> = myWave().map { batch ->
+        HomeFeed(
+            shelves = listOf(
+                HomeShelf(
+                    title = "Моя волна",
+                    subtitle = "Персональное радио Яндекс Музыки",
+                    items = batch.songs.map { song ->
+                        ShelfItem(song.title, song.artist, song.thumbnailUrl, song.videoId, null)
+                    },
+                    moreBrowseId = "yandex:wave",
+                ),
+            ),
+            continuation = batch.songs.lastOrNull()?.videoId,
+        )
+    }
+
+    /** Fetch the next My Wave batch using the last song as the queue cursor. */
+    suspend fun moreHome(lastTrackId: String): Result<HomeFeed> = myWave(lastTrackId).map { batch ->
+        HomeFeed(
+            shelves = listOf(
+                HomeShelf(
+                    title = "Моя волна",
+                    subtitle = "Продолжение персонального радио",
+                    items = batch.songs.map { song ->
+                        ShelfItem(song.title, song.artist, song.thumbnailUrl, song.videoId, null)
+                    },
+                    moreBrowseId = "yandex:wave",
+                ),
+            ),
+            continuation = batch.songs.lastOrNull()?.videoId,
+        )
+    }
+
+    /** Liked Music and the account's saved playlists. */
+    suspend fun library(): Result<LibraryPage> = runCatching {
+        val token = tokenOrNull() ?: error("Подключи аккаунт Яндекс Музыки.")
+        val account = accountStatus(token)
+        val likes = apiJson(token, "/users/${account.uid}/likes/tracks")
+            .objectOrEmpty()["result"].objectOrEmpty()
+            .getValueOrNull("library").objectOrEmpty()["tracks"].arrayOrEmpty()
+        val ids = likes.mapNotNull { item ->
+            val value = item.objectOrEmpty()
+            value.string("id") ?: item.jsonPrimitive.contentOrNull
+        }.distinct()
+        val likedSongs = tracks(ids).getOrThrow()
+
+        val playlists = apiJson(token, "/users/${account.uid}/playlists/list")
+            .objectOrEmpty()["result"].arrayOrEmpty()
+        val playlistItems = playlists.mapNotNull { item ->
+            val value = item.objectOrEmpty()
+            val id = value.string("kind") ?: return@mapNotNull null
+            ShelfItem(
+                title = value.string("title") ?: "Без названия",
+                subtitle = value.int("trackCount")?.let { "$it треков" }.orEmpty(),
+                thumbnailUrl = cover(value),
+                videoId = null,
+                browseId = "yandex:playlist:$id",
+            )
+        }
+        LibraryPage(
+            likedSongs = likedSongs,
+            librarySongs = emptyList(),
+            shelves = if (playlistItems.isEmpty()) emptyList() else listOf(
+                HomeShelf(title = "Плейлисты", items = playlistItems),
+            ),
+            likedContinuation = null,
+        )
+    }
+
+    /** Opens albums, playlists, artists and the My Wave collection. */
+    suspend fun browse(
+        browseId: String,
+        fallback: BrowseItem? = null,
+    ): Result<DesktopCollection> = runCatching {
+        val token = tokenOrNull() ?: error("Подключи аккаунт Яндекс Музыки.")
+        val parts = browseId.removePrefix("yandex:").split(':', limit = 2)
+        require(parts.size == 2) { "Неизвестный адрес страницы Яндекс Музыки." }
+        val kind = parts[0]
+        val id = parts[1]
+        when (kind) {
+            "wave" -> {
+                val batch = myWave().getOrThrow()
+                DesktopCollection(
+                    browseId = browseId,
+                    title = "Моя волна",
+                    subtitle = "Персональное радио Яндекс Музыки",
+                    thumbnailUrl = batch.songs.firstOrNull()?.thumbnailUrl,
+                    type = BrowseType.PLAYLIST,
+                    songs = batch.songs,
+                    continuation = batch.songs.lastOrNull()?.videoId,
+                )
+            }
+            "album" -> {
+                val result = apiJson(token, "/albums/$id/with-tracks")
+                    .objectOrEmpty()["result"].objectOrEmpty()
+                val volumes = result["volumes"].arrayOrEmpty()
+                val songs = volumes.flatMap { it.arrayOrEmpty() }.mapNotNull(::song)
+                val album = result["album"].objectOrEmpty().let { if (it.isEmpty()) result else it }
+                DesktopCollection(
+                    browseId = browseId,
+                    title = album.string("title") ?: fallback?.title ?: "Альбом",
+                    subtitle = album["artists"].arrayOrEmpty().mapNotNull {
+                        it.objectOrEmpty().string("name")
+                    }.joinToString(", ").ifBlank { fallback?.subtitle.orEmpty() },
+                    thumbnailUrl = cover(album) ?: fallback?.thumbnailUrl,
+                    type = BrowseType.ALBUM,
+                    songs = songs,
+                )
+            }
+            "playlist" -> {
+                val account = accountStatus(token)
+                val result = apiJson(token, "/users/${account.uid}/playlists/$id")
+                    .objectOrEmpty()["result"].objectOrEmpty()
+                val songs = result["tracks"].arrayOrEmpty().mapNotNull { item ->
+                    val value = item.objectOrEmpty()
+                    song(value["track"] ?: item)
+                }
+                DesktopCollection(
+                    browseId = browseId,
+                    title = result.string("title") ?: fallback?.title ?: "Плейлист",
+                    subtitle = result.int("trackCount")?.let { "$it треков" } ?: fallback?.subtitle.orEmpty(),
+                    thumbnailUrl = cover(result) ?: fallback?.thumbnailUrl,
+                    type = BrowseType.PLAYLIST,
+                    songs = songs,
+                    owned = result["owner"].objectOrEmpty().string("uid") == account.uid,
+                )
+            }
+            "artist" -> {
+                val result = apiJson(token, "/artists/$id/tracks?page=0")
+                    .objectOrEmpty()["result"].objectOrEmpty()
+                val songs = result["tracks"].arrayOrEmpty().mapNotNull(::song)
+                val artist = result["artist"].objectOrEmpty()
+                DesktopCollection(
+                    browseId = browseId,
+                    title = artist.string("name") ?: fallback?.title ?: "Исполнитель",
+                    subtitle = "Исполнитель Яндекс Музыки",
+                    thumbnailUrl = cover(artist) ?: fallback?.thumbnailUrl,
+                    type = BrowseType.ARTIST,
+                    songs = songs,
+                )
+            }
+            else -> error("Этот тип страницы пока не поддерживается.")
+        }
+    }
+
+    suspend fun artistPage(browseId: String): Result<ArtistPage> =
+        browse(browseId).map { collection ->
+            ArtistPage(
+                songs = collection.songs,
+                moreSongsBrowseId = null,
+                sections = emptyList(),
+                thumbnailUrl = collection.thumbnailUrl,
+                name = collection.title,
+            )
+        }
+
+    suspend fun rate(videoId: String, status: LikeStatus): Result<Unit> = runCatching {
+        val token = tokenOrNull() ?: error("Подключи аккаунт Яндекс Музыки.")
+        val uid = accountStatus(token).uid
+        val id = trackIdFromValue(videoId)
+        val endpoint = when (status) {
+            LikeStatus.LIKE -> "/users/$uid/likes/tracks/add-multiple"
+            LikeStatus.DISLIKE -> "/users/$uid/dislikes/tracks/add-multiple"
+            LikeStatus.INDIFFERENT -> "/users/$uid/likes/tracks/remove"
+        }
+        apiForm(token, endpoint, mapOf("track-ids" to id))
+        Unit
     }
 
     /** Fetches track metadata for a set of ids without relying on search ranking. */
@@ -310,6 +487,26 @@ internal object YandexMusicClient {
             response.body()
         }
 
+    private suspend fun apiForm(token: String, path: String, fields: Map<String, String>): String =
+        withContext(Dispatchers.IO) {
+            val body = fields.entries.joinToString("&") { (key, value) ->
+                "${encode(key)}=${encode(value)}"
+            }
+            val request = HttpRequest.newBuilder(URI.create(BASE_URL + path))
+                .timeout(Duration.ofSeconds(25))
+                .header("Authorization", "OAuth $token")
+                .header("Accept", "application/json")
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .header("User-Agent", USER_AGENT)
+                .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
+                .build()
+            val response = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+            if (response.statusCode() !in 200..299) {
+                error("Яндекс Музыка вернула HTTP ${response.statusCode()} при обновлении медиатеки.")
+            }
+            response.body()
+        }
+
     private suspend fun rawText(url: String, token: String): String = withContext(Dispatchers.IO) {
         val uri = URI.create(url)
         require(uri.scheme.equals("https", ignoreCase = true)) { "Яндекс вернул небезопасную ссылку." }
@@ -437,6 +634,8 @@ internal object YandexMusicClient {
 
     private fun JsonElement?.arrayOrEmpty(): List<JsonElement> =
         (this as? JsonArray)?.toList().orEmpty()
+
+    private fun JsonObject.getValueOrNull(key: String): JsonElement? = this[key]
 
     private fun JsonObject.string(key: String): String? =
         this[key]?.jsonPrimitive?.contentOrNull
