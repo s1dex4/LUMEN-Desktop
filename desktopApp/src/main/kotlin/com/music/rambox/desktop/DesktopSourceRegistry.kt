@@ -109,7 +109,7 @@ internal object DesktopSourceRegistry {
     }
 
     /** Yandex Music's copies of [song], most confident first, found by title and artist. */
-    private suspend fun youTubeMatches(song: Song): List<Song> {
+    private suspend fun yandexMatches(song: Song): List<Song> {
         if (song.title.isBlank() || song.isVideo) return emptyList()
         for (query in DesktopTrackMatcher.queries(song)) {
             val candidates = DesktopSearchClient.search(query, SearchFilter.SONGS)
@@ -126,7 +126,7 @@ internal object DesktopSourceRegistry {
      * `TrackAnalyzer.analysisUriFor` does the same.
      */
     suspend fun youTubeIdentity(song: Song): Song? =
-        if (hasYandexOriginal(song)) song else youTubeMatches(song).firstOrNull()
+        if (hasYandexOriginal(song)) song else yandexMatches(song).firstOrNull()
 
     /**
      * Whether resolving [song] could ask an addon for it — an addon's own row, or a Yandex row
@@ -259,7 +259,7 @@ internal object DesktopSourceRegistry {
         // A normal Yandex row is offered to every higher-priority source first so a configured
         // FLAC/module or JioSaavn copy is used when available.
         for (source in available.filter {
-            it.config.kind != DesktopSourceKind.YOUTUBE &&
+            it.config.kind != DesktopSourceKind.YANDEX &&
                 it.config.id != excludedSourceId &&
                 !DesktopOriginalVersion.isPinned(song.videoId)
         }) {
@@ -269,7 +269,7 @@ internal object DesktopSourceRegistry {
                 ?.let { return@runCatching it }
         }
         val yandex = available.firstOrNull {
-            it.config.kind == DesktopSourceKind.YOUTUBE && it.config.id != excludedSourceId
+            it.config.kind == DesktopSourceKind.YANDEX && it.config.id != excludedSourceId
         }
             // Yandex is the non-removable fallback and is force-enabled on read.
             ?: error(
@@ -305,7 +305,7 @@ internal object DesktopSourceRegistry {
         }
 
         val yandex = available.firstOrNull {
-            it.config.kind == DesktopSourceKind.YOUTUBE && it.config.id != excludedSourceId
+            it.config.kind == DesktopSourceKind.YANDEX && it.config.id != excludedSourceId
         }
         val higher = if (DesktopOriginalVersion.isPinned(song.videoId)) {
             // Sent back to Yandex's own upload by hand.
@@ -313,7 +313,7 @@ internal object DesktopSourceRegistry {
             emptyList()
         } else {
             available.filter {
-                it.config.kind != DesktopSourceKind.YOUTUBE && it.config.id != excludedSourceId
+                it.config.kind != DesktopSourceKind.YANDEX && it.config.id != excludedSourceId
             }
         }
         // Nothing outranks Yandex, so there is no race to run — this is the plain resolve.
@@ -378,7 +378,7 @@ internal object DesktopSourceRegistry {
     ): Deferred<DesktopStream?>? {
         if (playing.format.isLossless) return null
         val winnerRank = configs().firstOrNull { it.id == playing.sourceId }?.kind?.rank
-            ?: DesktopSourceKind.YOUTUBE.rank
+            ?: DesktopSourceKind.YANDEX.rank
         val better = candidates.filter { it.config.kind.rank < winnerRank }
         if (better.isEmpty()) return null
         DesktopTrackLog.log(
@@ -438,9 +438,9 @@ internal object DesktopSourceRegistry {
         // from the first pass must not make the retry a cache hit.
         DesktopAddonSource.clearCompletedTrackCalls()
         val playingRank = configs().firstOrNull { it.id == playing?.sourceId }?.kind?.rank
-            ?: DesktopSourceKind.YOUTUBE.rank
+            ?: DesktopSourceKind.YANDEX.rank
         val better = playbackAdapters(quality).filter {
-            it.config.kind != DesktopSourceKind.YOUTUBE && it.config.kind.rank < playingRank
+            it.config.kind != DesktopSourceKind.YANDEX && it.config.kind.rank < playingRank
         }
         if (better.isEmpty()) return null
         DesktopTrackLog.log(
