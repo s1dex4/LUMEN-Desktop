@@ -105,6 +105,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             it.kind == SourceKind.YANDEX && it.enabled && it.isComplete
         }?.let { SourceRegistry.instance(it.id) as? YandexMusicSource }
 
+    val isYandexMusicConnected: Boolean get() = yandexSource() != null
+
     private val _signedIn = MutableStateFlow(authStore.isSignedIn || yandexSource() != null)
     val signedIn: StateFlow<Boolean> = _signedIn.asStateFlow()
 
@@ -143,6 +145,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _explore = MutableStateFlow<UiState<List<MoodGenreSection>>>(UiState.Loading)
     val explore: StateFlow<UiState<List<MoodGenreSection>>> = _explore.asStateFlow()
+
+    private val _yandexWaveSettingsSaving = MutableStateFlow(false)
+    val yandexWaveSettingsSaving: StateFlow<Boolean> = _yandexWaveSettingsSaving.asStateFlow()
+
+    private val _yandexWaveSettingsError = MutableStateFlow<String?>(null)
+    val yandexWaveSettingsError: StateFlow<String?> = _yandexWaveSettingsError.asStateFlow()
 
     private val _selectedMoodGenre = MutableStateFlow<MoodGenre?>(null)
     val selectedMoodGenre: StateFlow<MoodGenre?> = _selectedMoodGenre.asStateFlow()
@@ -1626,7 +1634,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun fetchExplore() {
         if (yandexSource() != null) {
-            _explore.value = UiState.Error(text(R.string.nothing_to_explore))
+            _explore.value = UiState.Success(
+                listOf(
+                    MoodGenreSection(
+                        title = "Яндекс Музыка",
+                        items = listOf(
+                            MoodGenre("Хиты", "ym:explore:hits", null, stripeColor = 0xFFE45B73),
+                            MoodGenre("Тренды", "ym:explore:trends", null, stripeColor = 0xFF8A78D6),
+                            MoodGenre("Плейлисты", "ym:explore:playlists", null, stripeColor = 0xFF4A9D91),
+                            MoodGenre("Радио по трекам", "ym:explore:radio", null, stripeColor = 0xFFD58D48),
+                        ),
+                    ),
+                ),
+            )
             return
         }
         val state = YtMusicRepository.moodAndGenres().fold(
@@ -1677,13 +1697,43 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _selectedMoodGenre.value = item
         _moodGenreShelves.value = UiState.Loading
         viewModelScope.launch {
-            _moodGenreShelves.value = YtMusicRepository.moodGenreShelves(item.browseId, item.params).fold(
-                onSuccess = { shelves ->
-                    if (shelves.isEmpty()) UiState.Error(text(R.string.nothing_to_explore))
-                    else UiState.Success(shelves)
+            val yandex = yandexSource()
+            _moodGenreShelves.value = if (yandex != null) {
+                yandex.explore(item.browseId).fold(
+                    onSuccess = { shelves ->
+                        if (shelves.isEmpty()) UiState.Error(text(R.string.nothing_to_explore))
+                        else UiState.Success(shelves)
+                    },
+                    onFailure = { UiState.Error(it.friendly()) },
+                )
+            } else {
+                YtMusicRepository.moodGenreShelves(item.browseId, item.params).fold(
+                    onSuccess = { shelves ->
+                        if (shelves.isEmpty()) UiState.Error(text(R.string.nothing_to_explore))
+                        else UiState.Success(shelves)
+                    },
+                    onFailure = { UiState.Error(it.friendly()) },
+                )
+            }
+        }
+    }
+
+    fun updateYandexWaveSettings(moodEnergy: String, diversity: String, language: String) {
+        val yandex = yandexSource() ?: return
+        if (_yandexWaveSettingsSaving.value) return
+        _yandexWaveSettingsSaving.value = true
+        _yandexWaveSettingsError.value = null
+        viewModelScope.launch {
+            yandex.setWaveSettings(moodEnergy, diversity, language).fold(
+                onSuccess = {
+                    AppSettings.setYandexWaveSettings(moodEnergy, diversity, language)
+                    loadHome()
                 },
-                onFailure = { UiState.Error(it.friendly()) },
+                onFailure = { failure ->
+                    _yandexWaveSettingsError.value = failure.friendly()
+                },
             )
+            _yandexWaveSettingsSaving.value = false
         }
     }
 
