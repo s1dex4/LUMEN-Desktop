@@ -890,36 +890,6 @@ fun RamBoxDesktopApp() {
         }
     }
 
-    /** Takes a captured cookie all the way to a saved account. */
-    suspend fun signIn(cookie: String, label: String, sourceProfile: String? = null) {
-        signInError = null
-        signInBusy = label
-        try {
-            val scope = withContext(Dispatchers.IO) { DesktopYouTubeSession.adoptSessionScope(cookie) }
-            if (scope == null) {
-                signInError = "$label is not signed in to YouTube Music."
-                return
-            }
-            DesktopYouTubeAuth.adopt(scope)
-            // Asked with the session in force, so they describe the account that was just captured
-            // rather than nobody in particular.
-            val details = DesktopSearchClient.accountMenu().getOrNull()?.let(DesktopAccountParser::account)
-            val channels = DesktopSearchClient.accountsList().getOrNull()
-                ?.let(DesktopAccountParser::channels)
-                .orEmpty()
-            // Off the UI thread: saving reaches the platform keyring over D-Bus, and a blocking
-            // call to another process is not something to do on the thread that is drawing.
-            withContext(Dispatchers.IO) { DesktopAccounts.save(cookie, scope, details, channels, sourceProfile) }
-            accounts = withContext(Dispatchers.IO) { DesktopAccounts.accounts() }
-            activeAccountId = DesktopAccounts.activeAccountId()
-            activeProfileId = DesktopAccounts.activeProfileId()
-            overlays.signIn = false
-            overlays.accounts = false
-        } finally {
-            signInBusy = null
-        }
-    }
-
     fun playSongs(songs: List<Song>, startIndex: Int = 0, source: DesktopQueueSource? = null) {
         // A Spotify playlist's rows still being matched to YouTube Music, or with no match, have
         // nothing to play: they stay out of the queue, and the pick moves to the next playable row.
@@ -3109,7 +3079,7 @@ fun RamBoxDesktopApp() {
                         onOpenQueue = { overlays.toggleSidePanel(DesktopSidePanel.QUEUE) },
                         sidePanel = overlays.sidePanel,
                         accountAvatar = null,
-                        onOpenAccounts = { DesktopTrackLog.log("accounts: opening the switcher"); overlays.accounts = true },
+                        onOpenAccounts = { yandexConnectOpen = true },
                         canGoBack = navHistory.isNotEmpty(),
                         onBack = ::goBack,
                     )
@@ -3356,33 +3326,6 @@ fun RamBoxDesktopApp() {
                             )
                         }
                     }
-                    if (overlays.accounts) {
-                        DesktopAccountSelector(
-                            accounts = accounts,
-                            activeAccountId = activeAccountId,
-                            activeProfileId = activeProfileId,
-                            busy = signInBusy != null,
-                            onSelect = { account, profile ->
-                                DesktopAccounts.select(account.accountId, profile.profileId)
-                                activeAccountId = account.accountId
-                                activeProfileId = profile.profileId
-                            },
-                            onAddAccount = { overlays.accounts = false; overlays.signIn = true },
-                            onRemoveAccount = { account ->
-                                scope.launch {
-                                    accounts = withContext(Dispatchers.IO) {
-                                        DesktopAccounts.remove(account.accountId)
-                                        DesktopAccounts.accounts()
-                                    }
-                                    activeAccountId = DesktopAccounts.activeAccountId()
-                                    activeProfileId = DesktopAccounts.activeProfileId()
-                                }
-                            },
-                            onOpenSettings = { overlays.accounts = false; openSettings() },
-                            onDismiss = { overlays.accounts = false },
-                        )
-                    }
-
                     if (spotifyImportOpen) {
                         DesktopSpotifyImportDialog(
                             signedIn = youtubeSignedIn,
@@ -3391,58 +3334,51 @@ fun RamBoxDesktopApp() {
                         )
                     }
 
-                    if (overlays.signIn) {
-                        DesktopSignInDialog(
-                            busy = signInBusy,
-                            error = signInError,
-                            webSignIn = DesktopWebSignIn.available,
-                            onWebSignIn = {
-                                webSignInJob?.cancel()
-                                webSignInJob = scope.launch {
-                                    signInError = null
-                                    signInBusy = WEB_SIGN_IN
-                                    try {
-                                        val cookie = DesktopWebSignIn.captureYouTube()
-                                        signIn(cookie, WEB_SIGN_IN)
-                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                        throw cancelled
-                                    } catch (failure: Exception) {
-                                        DesktopTrackLog.log("sign-in: YouTube Music failed: ${failure.message}")
-                                        signInError = failure.message ?: "Could not complete the sign-in."
-                                    } finally {
-                                        signInBusy = null
-                                        webSignInJob = null
+                    if (yandexConnectOpen) {
+                        DesktopYandexConnectDialog(
+                            connected = yandexConnected,
+                            accountName = yandexAccountName,
+                            busy = yandexConnectBusy,
+                            error = yandexConnectError,
+                            onConnect = { token ->
+                                scope.launch {
+                                    yandexConnectBusy = true
+                                    yandexConnectError = null
+                                    val result = withContext(Dispatchers.IO) { YandexMusicClient.connect(token) }
+                                    result.onSuccess { account ->
+                                        yandexConnected = true
+                                        yandexAccountName = account.displayName
+                                        persistence.saveString("yandex_account_name", account.displayName)
+                                        likedIds = emptySet()
+                                        withContext(Dispatchers.IO) { persistence.saveLikedIds(emptySet()) }
+                                        yandexConnectOpen = false
+                                        sessionRevision++
+                                    }.onFailure { failure ->
+                                        yandexConnectError = failure.message ?: "Не удалось подключить Яндекс Музыку."
                                     }
+                                    yandexConnectBusy = false
                                 }
                             },
-                            onImport = { profile ->
-                                scope.launch {
-                                    when (val found = withContext(Dispatchers.IO) { DesktopBrowserCookies.read(profile) }) {
-                                        is DesktopBrowserCookies.Result.Session ->
-                            signIn(found.cookie, profile.label, profile.database.toString())
-                                        DesktopBrowserCookies.Result.SignedOut ->
-                                            signInError = "${profile.label} is not signed in."
-                                        is DesktopBrowserCookies.Result.Unavailable ->
-                                            signInError = "${profile.label}: ${found.reason}."
-                                    }
-                                }
-                            },
-                            onPaste = { pasted ->
-                                scope.launch {
-                                    if (!DesktopBrowserCookies.hasSigningSecret(pasted)) {
-                                        signInError = "That cookie has no signing secret in it — copy the whole header."
-                                    } else {
-                                        signIn(pasted, "the cookie you pasted")
-                                    }
-                                }
+                            onDisconnect = {
+                                YandexMusicClient.disconnect()
+                                yandexConnected = false
+                                yandexAccountName = ""
+                                persistence.saveString("yandex_account_name", "")
+                                likedIds = emptySet()
+                                persistence.saveLikedIds(emptySet())
+                                libraryState = UiState.Success(LibraryPage(emptyList(), emptyList(), emptyList()))
+                                yandexConnectError = null
+                                sessionRevision++
                             },
                             onDismiss = {
-                                webSignInJob?.cancel()
-                                overlays.signIn = false
-                                signInError = null
+                                if (!yandexConnectBusy) {
+                                    yandexConnectOpen = false
+                                    yandexConnectError = null
+                                }
                             },
                         )
                     }
+
                     if (overlays.playlistDialog || playlistTarget != null) {
                         DesktopPlaylistDialog(
                             song = playlistTarget,
@@ -3890,7 +3826,7 @@ fun RamBoxDesktopApp() {
                             contentPadding = sharedPagePadding,
                             title = null,
                             signedIn = youtubeSignedIn,
-                            onSignIn = { overlays.accounts = true },
+                            onSignIn = { yandexConnectOpen = true },
                             onItemLongPress = { item -> if (item.videoId != null) openMenu(item.toSong()) },
                             onLoadMore = ::loadMoreHome,
                             loadingMore = homeLoadingMore,
