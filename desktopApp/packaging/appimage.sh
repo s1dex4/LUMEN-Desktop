@@ -10,12 +10,12 @@ APP_DIR_SRC=${1:?usage: appimage.sh <app-image-dir> <out.AppImage> [appimagetool
 OUT=${2:?usage: appimage.sh <app-image-dir> <out.AppImage> [appimagetool]}
 TOOL=${3:-appimagetool}
 
-[ -x "$APP_DIR_SRC/bin/RamBox" ] || { echo "no launcher in $APP_DIR_SRC" >&2; exit 1; }
+[ -x "$APP_DIR_SRC/bin/LUMEN" ] || { echo "no launcher in $APP_DIR_SRC" >&2; exit 1; }
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
-APPDIR="$STAGE/RamBox.AppDir"
+APPDIR="$STAGE/LUMEN.AppDir"
 
 mkdir -p "$APPDIR/usr"
 cp -a "$APP_DIR_SRC/." "$APPDIR/usr/"
@@ -24,25 +24,25 @@ cp -a "$APP_DIR_SRC/." "$APPDIR/usr/"
 cat > "$APPDIR/AppRun" <<'APPRUN'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
-exec "$HERE/usr/bin/RamBox" "$@"
+exec "$HERE/usr/bin/LUMEN" "$@"
 APPRUN
 chmod +x "$APPDIR/AppRun"
 
-cat > "$APPDIR/rambox.desktop" <<'DESKTOP'
+cat > "$APPDIR/lumen.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
-Name=RamBox
+Name=LUMEN
 GenericName=Music Player
-Comment=Aesthetic YouTube Music client
-Exec=RamBox
-Icon=rambox
+Comment=Aesthetic Yandex Music client
+Exec=LUMEN
+Icon=lumen
 Categories=AudioVideo;Audio;Player;
 Terminal=false
-StartupWMClass=com-music-rambox-desktop-MainKt
+StartupWMClass=com-music-lumen-desktop-MainKt
 DESKTOP
 
 # appimagetool reads the icon by the desktop entry; the desktop reads .DirIcon.
-cp "$ROOT/desktopApp/packaging/icons/AppIcon.png" "$APPDIR/rambox.png"
+cp "$ROOT/desktopApp/packaging/icons/AppIcon.png" "$APPDIR/lumen.png"
 cp "$ROOT/desktopApp/packaging/icons/AppIcon.png" "$APPDIR/.DirIcon"
 
 mkdir -p "$(dirname "$OUT")"
