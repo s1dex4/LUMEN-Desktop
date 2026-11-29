@@ -341,6 +341,8 @@ fun ServerEditorAlert(
     /** Offered only when there is something stored to remove. */
     onRemove: (() -> Unit)? = null,
     onDismiss: () -> Unit,
+    helpLabel: String? = null,
+    onHelp: (() -> Unit)? = null,
 ) {
     AlertScaffold(hazeState = hazeState, onDismiss = { if (!testing) onDismiss() }) {
         Column(
@@ -383,6 +385,15 @@ fun ServerEditorAlert(
                     ),
                 )
             }
+        }
+        if (onHelp != null && helpLabel != null) {
+            AlertRule()
+            AlertAction(
+                label = helpLabel,
+                emphasised = false,
+                onClick = onHelp,
+                enabled = !testing,
+            )
         }
         AlertRule()
         // Above Save rather than beside it: an address is worth checking before
@@ -556,6 +567,8 @@ fun AddonEditorAlert(
      */
     removeLabel: String? = null,
     onDismiss: () -> Unit,
+    helpLabel: String? = null,
+    onHelp: (() -> Unit)? = null,
 ) {
     ServerEditorAlert(
         hazeState = hazeState,
@@ -579,6 +592,8 @@ fun AddonEditorAlert(
         removeLabel = removeLabel ?: stringResource(R.string.remove_source),
         onRemove = onRemove,
         onDismiss = onDismiss,
+        helpLabel = helpLabel,
+        onHelp = onHelp,
     )
 }
 
