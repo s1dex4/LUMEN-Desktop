@@ -65,6 +65,20 @@ class SourcesTest {
         assertNull(SourceRegistry.parseTrackKey(""))
     }
 
+    @Test
+    fun `Yandex Music is seeded as the built-in catalogue and legacy YouTube is migrated out`() {
+        val stored = listOf(
+            SourceConfig(kind = SourceKind.YOUTUBE),
+            SourceConfig(kind = SourceKind.JIOSAAVN, enabled = true),
+        )
+
+        val migrated = SourceRegistry.sourcesForInit(stored, forceJioSaavnOff = true)
+
+        assertTrue(migrated.any { it.kind == SourceKind.YANDEX && it.enabled })
+        assertFalse(migrated.any { it.kind == SourceKind.YOUTUBE })
+        assertFalse(migrated.single { it.kind == SourceKind.JIOSAAVN }.enabled)
+    }
+
     // ---- Format reporting ---------------------------------------------------
 
     @Test
