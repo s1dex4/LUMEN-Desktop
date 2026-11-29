@@ -287,7 +287,7 @@ private object YandexMusicApi {
                 )
                 val root = apiRequest(
                     token,
-                    "/tracks/$id/lyrics?format=$format&timeStamp=$timestamp&sign=\${enc(signature)}",
+                    "/tracks/$id/lyrics?format=$format&timeStamp=$timestamp&sign=${enc(signature)}",
                 )
                 val result = root.obj("result") ?: JsonObject(emptyMap())
                 var raw = result.string("lyrics").orEmpty()
