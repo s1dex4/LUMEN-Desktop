@@ -438,14 +438,19 @@ internal object YandexMusicClient {
             val bitrate = it.objectOrEmpty().int("bitrateInKbps") ?: Int.MAX_VALUE
             maxKbps == Int.MAX_VALUE || bitrate <= maxKbps
         }
-        val selected = (withinCeiling.ifEmpty { candidates })
-            .maxByOrNull { it.objectOrEmpty().int("bitrateInKbps") ?: 0 }
-            ?: error("Яндекс не вернул доступный аудиоформат для этого трека.")
+        val selected = if (withinCeiling.isNotEmpty()) {
+            withinCeiling.maxByOrNull { it.objectOrEmpty().int("bitrateInKbps") ?: 0 }
+        } else {
+            // If the catalogue has no rendition below the requested ceiling, prefer its
+            // smallest available copy rather than silently jumping to the highest bitrate.
+            candidates.minByOrNull { it.objectOrEmpty().int("bitrateInKbps") ?: Int.MAX_VALUE }
+        } ?: error("Яндекс не вернул доступный аудиоформат для этого трека.")
 
         val downloadInfoUrl = selected.objectOrEmpty().string("downloadInfoUrl")
             ?: error("В ответе Яндекса отсутствует ссылка на аудиоманифест.")
         val xml = rawText(downloadInfoUrl, token)
         val host = xmlTag(xml, "host") ?: error("В аудиоманифесте отсутствует host.")
+        require(isYandexHost(host)) { "Яндекс вернул адрес аудиосервера вне доменов Yandex." }
         val path = xmlTag(xml, "path") ?: error("В аудиоманифесте отсутствует path.")
         val timestamp = xmlTag(xml, "ts") ?: error("В аудиоманифесте отсутствует ts.")
         val salt = xmlTag(xml, "s") ?: error("В аудиоманифесте отсутствует подпись.")
@@ -628,16 +633,23 @@ internal object YandexMusicClient {
 
     private suspend fun rawText(url: String, token: String): String = withContext(Dispatchers.IO) {
         val uri = URI.create(url)
-        require(uri.scheme.equals("https", ignoreCase = true)) { "Яндекс вернул небезопасную ссылку." }
+        val host = uri.host?.lowercase() ?: error("Яндекс вернул ссылку без имени хоста.")
+        require(uri.scheme.equals("https", ignoreCase = true) && isYandexHost(host)) {
+            "Яндекс вернул небезопасную или постороннюю ссылку."
+        }
         val builder = HttpRequest.newBuilder(uri)
             .timeout(Duration.ofSeconds(25))
             .header("User-Agent", USER_AGENT)
-        if (uri.host.endsWith(".yandex.net") || uri.host.endsWith(".yandex.ru")) {
-            builder.header("Authorization", "OAuth $token")
-        }
+            .header("Authorization", "OAuth $token")
         val response = http.send(builder.GET().build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
-        if (response.statusCode() !in 200..299) error("Не удалось получить аудиоданные Яндекса: HTTP ${response.statusCode()}.")
+        if (response.statusCode() !in 200..299) error("Не удалось получить данные Яндекса: HTTP ${response.statusCode()}.")
         response.body()
+    }
+
+    private fun isYandexHost(raw: String): Boolean {
+        val host = raw.lowercase().trimEnd('.')
+        return host == "yandex.net" || host.endsWith(".yandex.net") ||
+            host == "yandex.ru" || host.endsWith(".yandex.ru")
     }
 
     private fun trackResults(element: JsonElement?): List<Song> =
