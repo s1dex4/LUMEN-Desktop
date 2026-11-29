@@ -17,7 +17,7 @@ val targetOs: String = (providers.gradleProperty("rambox.target").orNull ?: when
     hostIsWindows -> "windows"
     hostIsLinux -> "linux"
     hostIsMac -> "macos"
-    else -> error("RamBox desktop supports Linux, Windows, and macOS only")
+    else -> error("LUMEN desktop supports Linux, Windows, and macOS only")
 }).lowercase()
 
 val hostArch = System.getProperty("os.arch").lowercase()
