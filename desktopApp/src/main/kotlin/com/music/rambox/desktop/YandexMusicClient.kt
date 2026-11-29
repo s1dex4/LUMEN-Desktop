@@ -255,17 +255,23 @@ internal object YandexMusicClient {
         }
     }
 
-    private fun tokenOrNull(): String? = when {
-        DesktopPlatform.isWindows -> {
-            val encoded = persistence.string(TOKEN_KEY).takeIf(String::isNotBlank) ?: return null
-            runCatching {
-                val protected = Base64.getDecoder().decode(encoded)
-                DesktopWindowsCrypto.unprotect(protected)?.toString(StandardCharsets.UTF_8)
-            }.getOrNull()?.takeIf(String::isNotBlank)
+    private fun tokenOrNull(): String? {
+        return when {
+            DesktopPlatform.isWindows -> {
+                val encoded = persistence.string(TOKEN_KEY)
+                if (encoded.isBlank()) {
+                    null
+                } else {
+                    runCatching {
+                        val protected = Base64.getDecoder().decode(encoded)
+                        DesktopWindowsCrypto.unprotect(protected)?.toString(StandardCharsets.UTF_8)
+                    }.getOrNull()?.takeIf(String::isNotBlank)
+                }
+            }
+            DesktopPlatform.isLinux -> DesktopSecretStore.lookup(secretAttributes())
+                ?.toString(StandardCharsets.UTF_8)?.takeIf(String::isNotBlank)
+            else -> null
         }
-        DesktopPlatform.isLinux -> DesktopSecretStore.lookup(secretAttributes())
-            ?.toString(StandardCharsets.UTF_8)?.takeIf(String::isNotBlank)
-        else -> null
     }
 
     private fun secretAttributes() = mapOf(
