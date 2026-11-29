@@ -890,7 +890,7 @@ fun RamBoxDesktopApp() {
     }
 
     fun playSongs(songs: List<Song>, startIndex: Int = 0, source: DesktopQueueSource? = null) {
-        // A Spotify playlist's rows still being matched to YouTube Music, or with no match, have
+        // A Spotify playlist's rows still being matched to Yandex Music, or with no match, have
         // nothing to play: they stay out of the queue, and the pick moves to the next playable row.
         val resolved = songs.withIndex().filterNot { it.value.isUnresolvedSpotify }
         if (resolved.isEmpty()) return
@@ -1046,7 +1046,7 @@ fun RamBoxDesktopApp() {
 
     /**
      * Opens an album or playlist by id straight away, with a loader where the tracks go, the way an
-     * artist's page opens — rather than leaving the click with nothing to show until YouTube answers.
+     * artist's page opens — rather than leaving the click with nothing to show until Yandex Music answers.
      * [fallback] is what the card that was clicked already knew.
      */
     fun openCollection(browseId: String, fallback: BrowseItem? = null) {
@@ -1093,7 +1093,7 @@ fun RamBoxDesktopApp() {
         )
     }
 
-    // A Spotify playlist: its tracks, then each one's YouTube Music match. Keyed like the browse
+    // A Spotify playlist: its tracks, then each one's Yandex Music match. Keyed like the browse
     // above, so opening another page cancels it, and Back to a page left half matched (or Retry
     // on one that failed) reads it again.
     LaunchedEffect(openedCollection?.browseId, collectionReloads) {
@@ -1123,7 +1123,7 @@ fun RamBoxDesktopApp() {
     }
 
     /**
-     * The link YouTube Music's own overflow shares for a release, built from the browse id rather
+     * The link Yandex Music shares for a release, built from the browse id rather
      * than fetched — nothing about it depends on the tracks or the account. Albums and playlists
      * only: an artist's is a channel link, not a release.
      */
@@ -1481,7 +1481,7 @@ fun RamBoxDesktopApp() {
             DesktopStrings.format(
                 "spotify_import_local_fallback",
                 title,
-                fallback = "Couldn't create it on YouTube Music, so '%1\$s' was saved on this device instead.",
+                fallback = "Couldn't create it on Yandex Music, so '%1\$s' was saved on this device instead.",
             )
         } else {
             null
@@ -1900,7 +1900,7 @@ fun RamBoxDesktopApp() {
     LaunchedEffect(playback.song?.videoId, playback.isPlaying, playback.durationMs, playbackSpeed) {
         DesktopDiscordRpc.onPlaybackStateChanged(playback, playbackSpeed)
     }
-    // The account's own history on YouTube Music, which is what the home feed is built out of.
+    // The account's own local history, separate from the personalized My Wave feed.
     DisposableEffect(playback.song?.videoId) {
         val previous = playbackEngine.state.value.positionMs / 1_000
         onDispose { DesktopPlaybackTracker.onTrackChanged(previous) }
@@ -4874,7 +4874,7 @@ private fun DesktopArtistPage(
                                     Modifier.fillMaxWidth().padding(horizontal = DesktopPageGutter, vertical = 12.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    // YouTube's own text already reads "1.2M subscribers" in full,
+                                    // The catalogue's own text already reads subscriber counts in full,
                                     // so only the number is kept and the label re-said in the app's
                                     // words.
                                     artist.subscriberCountText?.let {
@@ -6413,7 +6413,7 @@ private fun DesktopCollectionPage(
     /** The three edits only a playlist's owner is offered. */
     onRename: (() -> Unit)?,
     onDelete: (() -> Unit)?,
-    /** Copies the release's own YouTube Music link; null for anything with no link to share. */
+    /** Copies the release's Yandex Music link; null for anything with no link to share. */
     onShare: (() -> Unit)?,
     onRemoveFromPlaylist: ((Song) -> Unit)?,
     likedIds: Set<String>,
