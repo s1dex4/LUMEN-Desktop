@@ -2344,55 +2344,37 @@ fun RamBoxDesktopApp() {
      * there is no Recently Played to ask for, which is also how the phone has it.
      */
     fun loadHome() {
-        if (!yandexSourceEnabled) {
-            homeState = UiState.Error("YouTube Music is disabled")
+        if (!yandexSourceEnabled || !yandexConnected) {
+            homeState = UiState.Error("Подключи Яндекс Музыку в настройках LUMEN")
+            homeRecentsLoading = false
             return
         }
         val generation = ++homeGeneration
-        val signedIn = DesktopYouTubeAuth.isSignedIn
-        homeIdentity = "$signedIn/$yandexAccountName"
+        homeIdentity = "$yandexConnected/$yandexAccountName"
         homeState = UiState.Loading
         homeContinuation = null
         homeSeenTitles.clear()
         homeLoadingMore = false
-        homeRecentsLoading = signedIn
+        homeRecentsLoading = false
         scope.launch {
-            launch {
-                DesktopSearchClient.home().fold(
-                    onSuccess = { feed ->
-                        if (generation != homeGeneration) return@fold
-                        homeContinuation = feed.continuation
-                        publishHomeShelves(feed.shelves)
-                    },
-                    onFailure = {
-                        if (generation == homeGeneration && homeState !is UiState.Success) {
-                            homeState = UiState.Error(it.message ?: "Could not load Home")
-                        }
-                    },
-                )
-            }
-            if (signedIn) {
-                launch {
-                    YtMusicRepository.homeRecentlyPlayed()
-                        .onSuccess { shelf ->
-                            if (generation != homeGeneration) return@onSuccess
-                            homeRecentsLoading = false
-                            shelf?.let { publishHomeShelves(listOf(it), prepend = true) }
-                        }
-                        .onFailure { if (generation == homeGeneration) homeRecentsLoading = false }
-                }
-            }
-            DesktopSearchClient.HOME_SUPPLEMENT_BROWSE_IDS.forEach { browseId ->
-                launch {
-                    DesktopSearchClient.homeSupplement(browseId).onSuccess { shelves ->
-                        if (generation == homeGeneration) publishHomeShelves(shelves)
+            DesktopSearchClient.home().fold(
+                onSuccess = { feed ->
+                    if (generation != homeGeneration) return@fold
+                    homeContinuation = feed.continuation
+                    publishHomeShelves(feed.shelves)
+                    if (feed.shelves.isEmpty()) {
+                        homeState = UiState.Error("Яндекс Музыка не вернула треки для Моей волны")
                     }
-                }
-            }
+                },
+                onFailure = {
+                    if (generation == homeGeneration) {
+                        homeState = UiState.Error(it.message ?: "Не удалось загрузить Мою волну")
+                    }
+                },
+            )
         }
     }
 
-    /** The next page of the core feed, as the list nears its end; a no-op once it has run dry. */
     fun loadMoreHome() {
         val token = homeContinuation ?: return
         if (homeLoadingMore || homeState !is UiState.Success) return
@@ -2490,10 +2472,9 @@ fun RamBoxDesktopApp() {
         loadHome()
     }
 
-    // The feed is the account's: signing in, out or across to another channel is a different Home,
-    // and Recently Played only exists with an account behind it.
-    LaunchedEffect(youtubeSignedIn, activeAccountId) {
-        val identity = "${DesktopYouTubeAuth.isSignedIn}/${DesktopAccounts.activeAccountId()}"
+    // A changed Yandex account means a different personalized feed.
+    LaunchedEffect(yandexConnected, yandexAccountName) {
+        val identity = "$yandexConnected/$yandexAccountName"
         if (homeIdentity != null && identity != homeIdentity) loadHome()
     }
 
@@ -2688,56 +2669,30 @@ fun RamBoxDesktopApp() {
         }
     }
 
-    /**
-     * The account's library, re-read whenever the session behind it changes — signing in, switching
-     * channel, signing out.
-     */
-    LaunchedEffect(activeAccountId, activeProfileId, sessionRevision) {
-        youtubeSignedIn = DesktopYouTubeAuth.isSignedIn
-        if (!DesktopYouTubeAuth.isSignedIn) {
+    /** Load liked tracks and saved Yandex playlists after account changes. */
+    LaunchedEffect(yandexConnected, sessionRevision) {
+        val connectedNow = withContext(Dispatchers.IO) { YandexMusicClient.isConnected() }
+        yandexConnected = connectedNow
+        if (!connectedNow) {
             libraryState = UiState.Success(LibraryPage(emptyList(), emptyList(), emptyList()))
             return@LaunchedEffect
         }
         libraryState = UiState.Loading
         DesktopSearchClient.library().fold(
             onSuccess = { page ->
-                // The continuation is a job to run, not page state — it is consumed below.
-                libraryState = UiState.Success(page.copy(likedContinuation = null))
+                libraryState = UiState.Success(page)
                 DesktopTrackLog.log(
-                    "library: ${page.likedSongs.size} liked, ${page.librarySongs.size} added, " +
-                        "shelves ${page.shelves.joinToString { "${it.title}=${it.items.size}" }}",
+                    "library: \${page.likedSongs.size} liked, \${page.librarySongs.size} added, " +
+                        "shelves \${page.shelves.joinToString { "\${it.title}=\${it.items.size}" }}",
                 )
-                val fromAccount = page.likedSongs.mapTo(HashSet(), Song::videoId)
-                if (!likedIds.containsAll(fromAccount)) {
-                    likedIds = likedIds + fromAccount
-                    // Off the drawing thread: an account with a long Liked Music writes a few tens
-                    // of kilobytes through the preference store, and that is a disk flush.
-                    withContext(Dispatchers.IO) { persistence.saveLikedIds(likedIds) }
-                }
-                // Liked Music is published to the tab a page budget deep; the rest is followed here
-                // for its ids alone, so a liked track past the budget still reads as liked.
-                // Tied to the account it was fetched for: the liked set is one shared map, and a
-                // sync still running after a switch would seed it with a stranger's likes.
-                val syncingFor = activeAccountId
-                page.likedContinuation?.let { token ->
-                    likedSyncJob?.cancel()
-                    likedSyncJob = scope.launch {
-                        val extra = HashSet<String>()
-                        DesktopSearchClient.syncLikedIds(token, onIds = { ids -> extra += ids })
-                        if (syncingFor != DesktopAccounts.activeAccountId()) return@launch
-                        if (!likedIds.containsAll(extra)) {
-                            likedIds = likedIds + extra
-                            withContext(Dispatchers.IO) { persistence.saveLikedIds(likedIds) }
-                            DesktopTrackLog.log("library: liked sync added ${extra.size} ids past the first pages")
-                        }
-                    }
-                }
+                likedIds = page.likedSongs.mapTo(HashSet(), Song::videoId)
+                withContext(Dispatchers.IO) { persistence.saveLikedIds(likedIds) }
             },
-            onFailure = { libraryState = UiState.Error(it.message ?: "Could not load your library") },
+            onFailure = {
+                libraryState = UiState.Error(it.message ?: "Не удалось загрузить медиатеку Яндекс Музыки")
+            },
         )
-        // A session refused mid-flight is dropped by the request itself, so the answer to "are we
-        // signed in" is only settled once the call is over.
-        youtubeSignedIn = DesktopYouTubeAuth.isSignedIn
+        yandexConnected = withContext(Dispatchers.IO) { YandexMusicClient.isConnected() }
     }
 
     fun here() = DesktopNavEntry(
@@ -4007,7 +3962,7 @@ fun RamBoxDesktopApp() {
                                     }
                                 }
                             },
-                            onSignIn = { overlays.accounts = true },
+                            onSignIn = { yandexConnectOpen = true },
                             onRetry = ::reloadLibrary,
                             refreshing = false,
                             onRefresh = ::reloadLibrary,
