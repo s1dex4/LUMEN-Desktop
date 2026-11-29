@@ -48,9 +48,9 @@ The packaged application includes its Java runtime and native audio dependencies
 
 ## Yandex Music account
 
-LUMEN currently connects using a Yandex Music OAuth token. The token is checked before it is saved. On Windows it is protected with **Windows DPAPI** and is not stored in the repository or a plaintext preferences file.
+LUMEN connects through Yandex OAuth Device Flow: the app shows a short one-time code, opens Yandex's verification page, and waits for account approval. A manually supplied OAuth token is available as a fallback. The account is checked before the access token is saved. On Windows it is protected with **Windows DPAPI** and is not stored in the repository or a plaintext preferences file.
 
-Treat the token like a password. Do not paste it into public issues, commit it, or send it to other people.
+Treat OAuth codes and tokens like passwords. Do not paste them into public issues, commit them, or send them to other people.
 
 The Yandex Music API used by this project is unofficial and may change without notice. LUMEN is an independent third-party client and is not affiliated with or endorsed by Yandex. Use of Yandex Music remains subject to Yandex's terms and the laws that apply where you live.
 
