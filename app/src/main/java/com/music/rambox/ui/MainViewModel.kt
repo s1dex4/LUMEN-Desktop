@@ -82,6 +82,7 @@ import kotlinx.coroutines.sync.withPermit
 import com.music.rambox.data.sources.SourceKind
 import com.music.rambox.data.sources.SourceRegistry
 import com.music.rambox.data.sources.SourceResolver
+import com.music.rambox.data.sources.YandexMusicSource
 import com.music.rambox.data.sources.TrackMatcher
 import com.music.rambox.playback.AudioCache
 import com.music.rambox.playback.StreamChoice
@@ -2061,21 +2062,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     return@collectLatest
                 }
 
-                // Search is YouTube's alone. A module is a *substitution*
-                // layer, not a catalogue to browse: it never has cover art,
-                // radio, related tracks or an album page, so its rows arrived
-                // in the results list looking like YouTube's and then behaved
-                // nothing like them. Every track found here takes the ordinary
-                // YouTube path and is handed to the module at playback time —
-                // see [SourceResolver.substituteForYouTube] — which upgrades
-                // the ones it holds without any of them having to be a
-                // separate row to pick between.
-                val result = YtMusicRepository.searchPage(request.query, request.filter)
+                // Yandex Music is the catalogue now. Tracks are returned with
+                // SourceRegistry track keys, so tapping one resolves directly
+                // through YandexMusicSource rather than falling back to a
+                // YouTube video id or a cross-source guess.
+                val source = SourceRegistry.active()
+                    .filterIsInstance<YandexMusicSource>()
+                    .firstOrNull()
+                if (source == null) {
+                    _results.value = UiState.Error("Подключите Яндекс Музыку в настройках источников.")
+                    searchSession = SearchSession(key, request.requestId, request.filter, null)
+                    return@collectLatest
+                }
+                val result = source.searchResults(request.query, request.filter)
                 // A search that has been superseded shouldn't land on screen,
                 // whether it succeeded or failed.
                 if (request.requestId != newestRequestId.get()) return@collectLatest
                 _results.value = result.fold(
-                    onSuccess = { page -> published(page, key, request.requestId) },
+                    onSuccess = { rows -> published(rows, key, request.requestId) },
                     onFailure = { failure -> UiState.Error(failure.friendly()) },
                 )
             }
@@ -2137,12 +2141,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             .debounce(SUGGEST_DEBOUNCE_MS)
             .collectLatest { input ->
                 if (!stillWanted(input)) return@collectLatest
-                val fetched = YtMusicRepository.searchSuggestions(input).getOrNull()
-                    ?: return@collectLatest
-                // Asked again on the way back; the field is live throughout.
+                // Yandex's public search endpoint does not expose a separate
+                // typeahead API. Keep the entered query as the immediate action
+                // and let the media typeahead below show real catalogue hits.
                 if (!stillWanted(input)) return@collectLatest
-                _suggestions.value = listOf(input) +
-                    fetched.filterNot { it.equals(input, ignoreCase = true) }
+                _suggestions.value = listOf(input)
             }
     }
 
@@ -2169,27 +2172,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     _typeaheadResults.value = emptyList()
                     return@collectLatest
                 }
-                val result = YtMusicRepository.searchTypeahead(input).getOrNull()
+                val source = SourceRegistry.active()
+                    .filterIsInstance<YandexMusicSource>()
+                    .firstOrNull()
+                val results = source?.searchResults(input, SearchFilter.ALL)?.getOrNull().orEmpty()
                 // If the field moved on, drop the result silently.
-                if (_query.value != input) {
+                if (_query.value != input || searchSubmitted) {
                     _typeaheadResults.value = emptyList()
                     return@collectLatest
                 }
                 // Cap results so the dropdown doesn't grow unbounded.
-                _typeaheadResults.value = result?.rows.orEmpty().take(TYPEAHEAD_MAX_RESULTS)
+                _typeaheadResults.value = results.take(TYPEAHEAD_MAX_RESULTS)
             }
     }
 
-    /** Caches and publishes the initial result page without waiting for later pages. */
+    /** Caches and publishes a complete Yandex search response. */
     private fun published(
-        page: YtMusicRepository.SearchPage,
+        rows: List<SearchResult>,
         key: String,
         requestId: Long,
     ): UiState<List<SearchResult>> {
-        val rows = page.rows
         if (rows.isEmpty()) return UiState.Error(text(R.string.no_results))
-        searchCache.put(key, SearchCacheEntry(rows, page.continuation))
-        searchSession = SearchSession(key, requestId, _filter.value, page.continuation)
+        // Yandex's search response is a complete first page for the filters
+        // exposed here; no continuation token is currently published.
+        searchCache.put(key, SearchCacheEntry(rows, null))
+        searchSession = SearchSession(key, requestId, _filter.value, null)
         prefetchTopResult(rows)
         return UiState.Success(rows)
     }
@@ -2365,6 +2372,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
          */
 
         fun browseTypeOf(browseId: String, fallback: BrowseType = BrowseType.OTHER): BrowseType = when {
+            browseId.startsWith("ym:artist:") -> BrowseType.ARTIST
+            browseId.startsWith("ym:album:") -> BrowseType.ALBUM
+            browseId.startsWith("ym:playlist:") -> BrowseType.PLAYLIST
             browseId.startsWith(Downloads.PLAYLIST_PREFIX) -> BrowseType.PLAYLIST
             browseId.startsWith("UC") -> BrowseType.ARTIST
             browseId.startsWith("MPREb") || browseId.startsWith("VLOLAK") || browseId.startsWith("OLAK") -> BrowseType.ALBUM
@@ -2516,6 +2526,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         if (songs.isEmpty()) UiState.Error(text(R.string.no_local_audio_found))
                         else UiState.Success(songs)
                     }
+                }
+                browseId.startsWith("ym:") -> {
+                    val source = SourceRegistry.active()
+                        .filterIsInstance<YandexMusicSource>()
+                        .firstOrNull()
+                    val result = source?.browse(browseId)
+                        ?: Result.failure(IllegalStateException("Подключите Яндекс Музыку в настройках источников."))
+                    result.fold(
+                        onSuccess = { page ->
+                            name = page.title
+                            credit = page.subtitle
+                            artwork = page.thumbnailUrl
+                            if (page.songs.isEmpty()) UiState.Error(text(R.string.no_tracks_here))
+                            else UiState.Success(page.songs)
+                        },
+                        onFailure = { UiState.Error(it.friendly()) },
+                    )
                 }
                 resolved == BrowseType.ARTIST -> {
                     YtMusicRepository.artistPage(browseId).fold(
