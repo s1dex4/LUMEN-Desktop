@@ -793,7 +793,8 @@ private fun SourceRow(
                 SourceKind.ADDON -> Icons.Rounded.Extension
                 SourceKind.CUSTOM_MODULE -> Icons.Rounded.Extension
                 SourceKind.MODULE -> Icons.Rounded.Extension
-                SourceKind.JIOSAAVN -> Icons.Rounded.GraphicEq // or some other icon
+                SourceKind.YANDEX -> Icons.Rounded.GraphicEq
+                SourceKind.JIOSAAVN -> Icons.Rounded.GraphicEq
                 SourceKind.YOUTUBE -> Icons.Rounded.PlayCircle
             },
             contentDescription = null,
@@ -928,6 +929,7 @@ internal fun SourceEditorAlert(
     scope: kotlinx.coroutines.CoroutineScope,
 ) {
     val isNew = SourceRegistry.config(config.id) == null
+    val isYandex = config.kind == SourceKind.YANDEX
     var baseUrl by remember { mutableStateOf(config.baseUrl) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
@@ -949,9 +951,18 @@ internal fun SourceEditorAlert(
         busy = true
         status = null
         scope.launch {
-            val identified = withContext(Dispatchers.IO) {
-                runCatching { SourceRegistry.identify(baseUrl.trim(), config.takeUnless { isNew }) }
-                    .getOrElse { Result.failure(it) }
+            val identified: Result<SourceConfig> = withContext(Dispatchers.IO) {
+                if (isYandex) {
+                    val token = baseUrl.trim()
+                    if (token.length < 20) {
+                        Result.failure(IllegalArgumentException("OAuth-токен слишком короткий. Вставьте токен Яндекс Музыки целиком."))
+                    } else {
+                        Result.success(config.copy(baseUrl = token, label = SourceKind.YANDEX.label))
+                    }
+                } else {
+                    runCatching { SourceRegistry.identify(baseUrl.trim(), config.takeUnless { isNew }) }
+                        .getOrElse { Result.failure(it) }
+                }
             }
             val found = identified.getOrNull()
             if (found == null) {
@@ -968,13 +979,15 @@ internal fun SourceEditorAlert(
             // Test as well as Save: finding out by pressing Test beats finding
             // out by ending up with the same catalogue searched twice on every
             // track.
-            SourceRegistry.duplicateOf(found.baseUrl, exceptId = config.id.takeUnless { isNew })
-                ?.let { existing ->
-                    statusIsGood = false
-                    status = String.format(alreadyAdded, existing.displayName)
-                    busy = false
-                    return@launch
-                }
+            if (!isYandex) {
+                SourceRegistry.duplicateOf(found.baseUrl, exceptId = config.id.takeUnless { isNew })
+                    ?.let { existing ->
+                        statusIsGood = false
+                        status = String.format(alreadyAdded, existing.displayName)
+                        busy = false
+                        return@launch
+                    }
+            }
 
             // Identified, and now asked whether it actually works. The two are
             // different questions: a manifest can be perfectly well formed and
@@ -1008,25 +1021,30 @@ internal fun SourceEditorAlert(
 
     AddonEditorAlert(
         hazeState = hazeState,
-        title = if (isNew) {
-            stringResource(R.string.add_addon)
-        } else {
-            config.displayName
+        title = when {
+            isYandex -> SourceKind.YANDEX.label
+            isNew -> stringResource(R.string.add_addon)
+            else -> config.displayName
         },
-        description = stringResource(R.string.addon_url_description),
+        description = if (isYandex) {
+            "Вставьте OAuth-токен Яндекс Музыки без префикса «OAuth». Токен будет сохранён в зашифрованном хранилище."
+        } else {
+            stringResource(R.string.addon_url_description)
+        },
         urlValue = baseUrl,
         // A result describes the address it was run against, so the moment that
         // address is edited it stops being true and is cleared. Left up, it
         // would report "Connected" over a URL nobody has tried.
         onUrlChange = { baseUrl = it; status = null },
-        urlPlaceholder = "https://my-addon.example.com",
+        urlPlaceholder = if (isYandex) "OAuth-токен Яндекс Музыки" else "https://my-addon.example.com",
+        isPassword = isYandex,
         status = status,
         statusIsGood = statusIsGood,
         testing = busy,
-        canSubmit = baseUrl.isNotBlank(),
+        canSubmit = if (isYandex) baseUrl.trim().length >= 20 else baseUrl.isNotBlank(),
         onTest = { run(thenSave = false) },
         onSave = { run(thenSave = true) },
-        onRemove = if (isNew) null else onDelete,
+        onRemove = if (isNew || isYandex) null else onDelete,
         onDismiss = onDismiss,
     )
 }
