@@ -107,6 +107,9 @@ class YandexMusicSource(
 
     suspend fun home(): Result<HomeFeed> = YandexMusicApi.home(token, configId)
 
+    suspend fun radio(trackId: String): Result<List<Song>> =
+        YandexMusicApi.myWave(token, configId, trackId)
+
     suspend fun homeRecentlyPlayed(): Result<HomeShelf?> = YandexMusicApi.history(token, configId).map { songs ->
         if (songs.isEmpty()) null else HomeShelf(
             title = "Недавно прослушано",
