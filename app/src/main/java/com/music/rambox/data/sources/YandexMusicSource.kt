@@ -1,5 +1,7 @@
 package com.music.rambox.data.sources
 
+import android.util.Base64
+import com.music.rambox.data.lyrics.LyricLine
 import com.music.rambox.data.model.ArtistRef
 import com.music.rambox.data.model.BrowseItem
 import com.music.rambox.data.model.BrowseType
@@ -31,6 +33,8 @@ import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * Yandex Music as a first-class catalogue and audio source.
@@ -86,6 +90,9 @@ class YandexMusicSource(
     override suspend fun stream(trackId: String, request: StreamRequest): SourceStream? =
         YandexMusicApi.stream(token, trackId, request)
 
+    suspend fun lyrics(trackId: String): Result<List<LyricLine>> =
+        YandexMusicApi.lyrics(token, trackId)
+
     /** Full mixed search, including artist, album and playlist cards. */
     suspend fun searchResults(query: String, filter: SearchFilter): Result<List<SearchResult>> =
         YandexMusicApi.search(token, configId, query, filter)
@@ -116,6 +123,8 @@ private object YandexMusicApi {
     private const val API = "https://api.music.yandex.net"
     private const val USER_AGENT = "LUMEN-Android/0.5"
     private const val STREAM_MD5_SALT = "XGRlBW9FXlekgbPrRHuSiA"
+    private const val LYRICS_HMAC_KEY = "p93jhgh689SBReK6ghtw62"
+    private const val MAX_LYRICS_BYTES = 100_000
     private const val MAX_QUERY_LENGTH = 100
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -261,6 +270,69 @@ private object YandexMusicApi {
             type = type,
             songs = songs,
         )
+    }
+
+    suspend fun lyrics(token: String, rawTrackId: String): Result<List<LyricLine>> = capture {
+        require(token.length >= 20) { "Сначала подключите Яндекс Музыку в настройках источников." }
+        val id = trackId(rawTrackId)
+        var lastFailure: Throwable? = null
+        for (format in listOf("LRC", "TEXT")) {
+            try {
+                val timestamp = System.currentTimeMillis() / 1_000L
+                val mac = Mac.getInstance("HmacSHA256")
+                mac.init(SecretKeySpec(LYRICS_HMAC_KEY.toByteArray(StandardCharsets.UTF_8), "HmacSHA256"))
+                val signature = Base64.encodeToString(
+                    mac.doFinal("$id$timestamp".toByteArray(StandardCharsets.UTF_8)),
+                    Base64.NO_WRAP,
+                )
+                val root = apiRequest(
+                    token,
+                    "/tracks/$id/lyrics?format=$format&timeStamp=$timestamp&sign=\${enc(signature)}",
+                )
+                val result = root.obj("result") ?: JsonObject(emptyMap())
+                var raw = result.string("lyrics").orEmpty()
+                val download = result.string("downloadUrl")
+                    ?: result.obj("downloadUrl")?.string("url")
+                if (raw.isBlank() && !download.isNullOrBlank()) {
+                    val uri = URI.create(download)
+                    require(uri.scheme == "https" && trustedYandexHost(uri.host.orEmpty())) {
+                        "Яндекс вернул небезопасную ссылку на текст песни."
+                    }
+                    val response = client.request(download) {
+                        method = HttpMethod.Get
+                        header("User-Agent", USER_AGENT)
+                    }
+                    if (response.status.value !in 200..299) {
+                        throw YandexApiException(response.status.value, "Не удалось скачать текст песни из Яндекса.")
+                    }
+                    raw = response.bodyAsText()
+                }
+                raw = raw.take(MAX_LYRICS_BYTES).trim()
+                val lines = parseLyrics(raw, format)
+                if (lines.isNotEmpty()) return@capture lines
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                if ((failure as? YandexApiException)?.status in setOf(401, 403)) throw failure
+                lastFailure = failure
+            }
+        }
+        throw lastFailure ?: IllegalStateException("Для этой композиции нет текста в Яндекс Музыке.")
+    }
+
+    private fun parseLyrics(raw: String, format: String): List<LyricLine> {
+        val lines = raw.lines().map(String::trim).filter(String::isNotBlank)
+        if (format == "TEXT") return lines.map { LyricLine(0L, it) }
+        val regex = Regex("""^\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?](.*)$""")
+        return lines.flatMap { line ->
+            regex.findAll(line).mapNotNull { match ->
+                val minute = match.groupValues[1].toLongOrNull() ?: return@mapNotNull null
+                val second = match.groupValues[2].toLongOrNull() ?: return@mapNotNull null
+                val fraction = match.groupValues[3].padEnd(3, '0').take(3).toLongOrNull() ?: 0L
+                val text = match.groupValues[4].trim()
+                LyricLine((minute * 60L + second) * 1_000L + fraction, text)
+            }.toList()
+        }.sortedBy(LyricLine::timeMs)
     }
 
     suspend fun stream(token: String, rawTrackId: String, request: StreamRequest): SourceStream? {
