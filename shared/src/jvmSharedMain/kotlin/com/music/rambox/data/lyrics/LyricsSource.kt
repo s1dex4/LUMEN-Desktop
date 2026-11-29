@@ -101,6 +101,14 @@ enum class LyricsSource(
         detail = "Plain lyrics from the playing video's Lyrics tab",
         wordSynced = false,
     ),
+    YANDEX_MUSIC(
+        label = "Яндекс Музыка",
+        detail = "Official lyrics from the authenticated Yandex Music catalogue",
+        wordSynced = false,
+        // Authenticated and queried by the source adapter, not the shared
+        // third-party lyrics race. Kept hidden there to avoid duplicate calls.
+        hidden = true,
+    ),
     MEGALOBIZ(
         label = "Megalobiz",
         detail = "Community-made, whole-line LRC",
