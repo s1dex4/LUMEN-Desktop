@@ -1227,4 +1227,8 @@
     <string name="spotify_library_subtitle">Le tue playlist Spotify</string>
     <string name="spotify_sign_in">Accedi con Spotify</string>
     <string name="spotify_track_unavailable">Impossibile trovare quel brano su YouTube Music</string>
+    <string name="chinese_simplified">Cinese semplificato</string>
+    <string name="chinese_traditional">Cinese tradizionale</string>
+    <string name="smooth_mode">Modalità fluida</string>
+    <string name="smooth_mode_subtitle">Riduce le pause tra i brani con transizioni fluide.</string>
 </resources>
