@@ -33,9 +33,9 @@ internal object DesktopUpdateChecker {
     )
 
     private const val LATEST_RELEASE_URL =
-        "https://api.github.com/repos/raihan-dev404/RamBox/releases/latest"
+        "https://api.github.com/repos/s1dex4/LUMEN-Desktop/releases/latest"
 
-    val currentVersion: String = System.getProperty("rambox.version") ?: "1.0"
+    val currentVersion: String = System.getProperty("rambox.version") ?: "0.1.0-dev"
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -66,7 +66,7 @@ internal object DesktopUpdateChecker {
     }.getOrNull()
 
     /**
-     * The release names its files `RamBox-<version>-windows-x64-setup.exe` and
+     * The release names its files `LUMEN-<version>-windows-x64-setup.exe` and
      * `RamBox-<version>-linux-x86_64.AppImage` (see .github/workflows/release.yml); match on the
      * platform part so a version change does not matter.
      */
