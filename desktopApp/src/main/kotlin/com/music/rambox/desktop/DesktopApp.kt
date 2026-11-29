@@ -6127,7 +6127,7 @@ private fun DesktopSettingsFooter(onLicenses: () -> Unit) {
             withLink(LinkAnnotation.Clickable("licenses", linkStyles) { onLicenses() }) {
                 append("Licenses")
             }
-            append("\n~YouTube Music Backend")
+            append("\n~Yandex Music API")
         },
         style = MaterialTheme.typography.labelSmall,
         color = DesktopSecondary,
