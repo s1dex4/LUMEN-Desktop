@@ -535,6 +535,8 @@ fun AddonEditorAlert(
     urlValue: String,
     onUrlChange: (String) -> Unit,
     urlPlaceholder: String,
+    /** Masks credentials such as OAuth tokens while they are being entered. */
+    isPassword: Boolean = false,
     /** What the last test said, or null before one has been run. */
     status: String?,
     statusIsGood: Boolean,
@@ -564,7 +566,8 @@ fun AddonEditorAlert(
                 value = urlValue,
                 onChange = onUrlChange,
                 placeholder = urlPlaceholder,
-                keyboardType = KeyboardType.Uri,
+                keyboardType = if (isPassword) KeyboardType.Ascii else KeyboardType.Uri,
+                isPassword = isPassword,
             ),
         ),
         status = status,
