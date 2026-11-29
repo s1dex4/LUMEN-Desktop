@@ -308,7 +308,7 @@ internal object YandexMusicClient {
         val token = tokenOrNull() ?: error("Подключи аккаунт Яндекс Музыки.")
         val uid = accountStatus(token).uid
         require(title.isNotBlank()) { "Название плейлиста не может быть пустым." }
-        val visibility = if (privacy == PlaylistPrivacy.PUBLIC) "public" else "private"
+        val visibility = privacy.apiValue.lowercase()
         val response = apiForm(
             token,
             "/users/$uid/playlists/create",
@@ -414,7 +414,7 @@ internal object YandexMusicClient {
     /** Fetches track metadata for a set of ids without relying on search ranking. */
     suspend fun tracks(ids: List<String>): Result<List<Song>> = runCatching {
         val token = tokenOrNull() ?: error("Подключи аккаунт Яндекс Музыки.")
-        val clean = ids.map { it.substringBefore(':').trim() }.filter(String::isNotBlank).distinct()
+        val clean = ids.map(::trackIdFromValue).filter(String::isNotBlank).distinct()
         if (clean.isEmpty()) return@runCatching emptyList()
         clean.chunked(50).flatMap { batch ->
             val response = apiJson(token, "/tracks?track-ids=${encode(batch.joinToString(","))}")
