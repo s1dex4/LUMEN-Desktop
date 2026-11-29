@@ -82,6 +82,11 @@ internal object YandexMusicClient {
         val intervalSeconds: Int,
     )
 
+    data class DevicePoll(
+        val account: Account? = null,
+        val slowDownSeconds: Int = 0,
+    )
+
     data class WaveBatch(
         val songs: List<Song>,
         val batchId: String?,
@@ -107,17 +112,23 @@ internal object YandexMusicClient {
         val response = oauthPost("/device/code", fields)
         if (response.statusCode() !in 200..299) error(oauthError(response.body(), response.statusCode()))
         val body = json.parseToJsonElement(response.body()).objectOrEmpty()
+        val verificationUrl = body.string("verification_url") ?: "https://oauth.yandex.ru/authorize/device"
+        val verificationUri = URI.create(verificationUrl)
+        require(
+            verificationUri.scheme.equals("https", ignoreCase = true) &&
+                verificationUri.host?.lowercase() in setOf("oauth.yandex.ru", "passport.yandex.ru")
+        ) { "Яндекс вернул неподдерживаемый адрес подтверждения OAuth." }
         DeviceAuthorization(
             deviceCode = body.string("device_code") ?: error("Яндекс не вернул код устройства."),
             userCode = body.string("user_code") ?: error("Яндекс не вернул код подтверждения."),
-            verificationUrl = body.string("verification_url") ?: "https://oauth.yandex.ru/authorize/device",
+            verificationUrl = verificationUrl,
             expiresInSeconds = body["expires_in"]?.jsonPrimitive?.intOrNull ?: 300,
             intervalSeconds = body["interval"]?.jsonPrimitive?.intOrNull ?: 5,
         )
     }
 
-    /** Polls Device Flow once. A null result means the user has not approved the request yet. */
-    suspend fun pollDeviceAuthorization(deviceCode: String): Result<Account?> = runCatching {
+    /** Polls Device Flow once; slow_down carries the required interval increase. */
+    suspend fun pollDeviceAuthorization(deviceCode: String): Result<DevicePoll> = runCatching {
         val response = oauthPost(
             "/token",
             mapOf(
@@ -130,15 +141,15 @@ internal object YandexMusicClient {
         val payload = runCatching { json.parseToJsonElement(response.body()).objectOrEmpty() }.getOrNull()
         if (response.statusCode() !in 200..299) {
             val errorCode = payload?.string("error").orEmpty()
-            if (errorCode == "authorization_pending") return@runCatching null
-            if (errorCode == "slow_down") return@runCatching null
+            if (errorCode == "authorization_pending") return@runCatching DevicePoll()
+            if (errorCode == "slow_down") return@runCatching DevicePoll(slowDownSeconds = 5)
             error(payload?.string("error_description") ?: oauthError(response.body(), response.statusCode()))
         }
         val accessToken = payload?.string("access_token")?.takeIf(String::isNotBlank)
             ?: error("Яндекс не вернул OAuth-токен.")
         val account = accountStatus(accessToken)
         storeToken(accessToken)
-        account
+        DevicePoll(account = account)
     }
 
     private suspend fun oauthPost(path: String, fields: Map<String, String>): HttpResponse<String> =
