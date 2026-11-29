@@ -78,6 +78,7 @@ internal object YandexMusicClient {
     private data class WaveSessionContext(
         val id: String,
         @Volatile var batchId: String?,
+        @Volatile var initialSequence: List<JsonElement> = emptyList(),
         val returnedTrackIds: CopyOnWriteArrayList<String> = CopyOnWriteArrayList(),
     )
 
@@ -518,7 +519,11 @@ internal object YandexMusicClient {
         val result = apiJson(token, "/rotor/session/new", body).objectOrEmpty()["result"].objectOrEmpty()
         val sessionId = result.string("radioSessionId")?.takeIf(String::isNotBlank)
             ?: error("Яндекс не вернул ID сессии Моей волны.")
-        val context = WaveSessionContext(sessionId, result.string("batchId"))
+        val context = WaveSessionContext(
+            id = sessionId,
+            batchId = result.string("batchId"),
+            initialSequence = result["sequence"].arrayOrEmpty(),
+        )
         waveSessions[sessionId] = context
         return context
     }
@@ -528,18 +533,21 @@ internal object YandexMusicClient {
         context: WaveSessionContext,
         initial: Boolean,
     ): WaveBatch {
-        val response = if (initial) {
-            // The new-session endpoint already returned the first sequence; fetch it once below.
-            apiJson(token, "/rotor/session/${encode(context.id)}/tracks", """{"queue":[]}""")
-                .objectOrEmpty()["result"].objectOrEmpty()
+        val entries: List<JsonElement>
+        val batchId: String?
+        if (initial) {
+            entries = context.initialSequence
+            context.initialSequence = emptyList()
+            batchId = context.batchId
         } else {
             val queue = context.returnedTrackIds.joinToString(",") { "\"${jsonEscape(it)}\"" }
-            apiJson(token, "/rotor/session/${encode(context.id)}/tracks", """{"queue":[$queue]}""")
+            val body = """{"queue":[$queue]}"""
+            val response = apiJson(token, "/rotor/session/${encode(context.id)}/tracks", body)
                 .objectOrEmpty()["result"].objectOrEmpty()
+            entries = response["sequence"].arrayOrEmpty()
+            batchId = response.string("batchId") ?: context.batchId
+            context.batchId = batchId
         }
-        val batchId = response.string("batchId") ?: context.batchId
-        context.batchId = batchId
-        val entries = response["sequence"].arrayOrEmpty()
         val songs = entries.mapNotNull { item ->
             val track = item.objectOrEmpty()["track"] ?: item
             song(track)?.copy(radioName = "Моя волна")?.also { resolved ->
@@ -669,8 +677,8 @@ internal object YandexMusicClient {
         "account" to SECRET_ACCOUNT,
     )
 
-    private suspend fun apiJson(token: String, path: String): JsonElement {
-        val text = apiText(token, path)
+    private suspend fun apiJson(token: String, path: String, body: String? = null): JsonElement {
+        val text = apiText(token, path, body)
         return json.parseToJsonElement(text)
     }
 
