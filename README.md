@@ -1,153 +1,65 @@
-<div align="center">
+# LUMEN
 
-<br/>
-<br/>
+**LUMEN** is a Windows-first desktop music player built on the Compose Multiplatform desktop foundation from [RamBox](https://github.com/raihan-dev404/RamBox), adapted to use **Yandex Music** as its primary catalogue and playback service.
 
-<img src="Logo.png" alt="RamBox app icon" width="200" />
+> **Development status:** this repository is in active migration. No stable LUMEN installer is published yet. The Yandex integration and Windows packaging must pass CI and real-account playback testing before a release is declared.
 
-# RamBox
+## Direction
 
-### Aesthetic YouTube Music Client
+- Yandex Music search and catalogue browsing
+- Playback using Yandex Music stream metadata
+- Personalised **Моя волна** station
+- Liked tracks, saved playlists and playlist editing
+- Synced LRC lyrics with plain-text fallback
+- Desktop queue, Now Playing, lyrics panel, audio controls and local music support
+- Windows-native window chrome, media controls and system tray inherited from the desktop foundation
 
-<br/>
+Some features are still being adapted or verified against a real Yandex Music account. An item in the list does not mean every API endpoint has been runtime-tested in this fork.
 
-[![Latest release](https://img.shields.io/github/v/release/raihan-dev404/RamBox?style=for-the-badge&labelColor=0d1117)](https://github.com/raihan-dev404/RamBox/releases)
-[![License](https://img.shields.io/github/license/raihan-dev404/RamBox?style=for-the-badge&labelColor=0d1117)](https://github.com/raihan-dev404/RamBox/blob/main/LICENSE)
-[![Downloads](https://img.shields.io/github/downloads/raihan-dev404/RamBox/total?style=for-the-badge&labelColor=0d1117)](https://github.com/raihan-dev404/RamBox/releases)
+## Windows development build
 
-<br/>
+The desktop target uses **JDK 21**.
 
-[**Download**](#download) · [**Features**](#features) · [**Screenshots**](#screenshots) · [**Contributing**](#contributing) · [**Disclaimer**](#disclaimer)
+Run the desktop application:
 
-<br/>
+```bat
+gradlew.bat :desktopApp:run
+```
 
+Build the packaged application folder:
 
-</div>
+```bat
+gradlew.bat :desktopApp:createDistributable
+```
 
-> [!IMPORTANT]
-> RamBox is not affiliated with, endorsed by, or connected to YouTube or Google in any way. Use it at your own discretion.
+Build the Windows installer (WiX Toolset 3 must be available on `PATH`):
 
----
+```bat
+gradlew.bat :desktopApp:packageExe
+```
 
-<h1><a id="features"></a>Features</h1>
+Build the MSI:
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
+```bat
+gradlew.bat :desktopApp:packageMsi
+```
 
-#### Playback
-- **Search, browse and play** anything available on YouTube Music.
-- **Hi-Res lossless audio** — FLAC/ALAC from a configured module source, with YouTube Music as fallback.
-- **Gapless playback with true crossfade**, adjustable 0–12s.
-- **Automix [Beta]** — DJ-style transitions with beat-matching and tempo-stretching.
-- **Offline downloads** — save tracks with embedded metadata.
-- **Local music library** integration.
-- **Background playback** via a proper foreground media session.
-- **Apple-like lyrics animation** — credit to [binimum](https://github.com/binimum/am-lyrics).
+The packaged application includes its Java runtime and native audio dependencies. See [DESKTOP.md](DESKTOP.md) for platform-specific notes.
 
-#### Connectivity & Accounts
-- **Sign in with your Google account** for personalized content.
-- **Spotify integration** — connect your account to play your playlists and Liked Songs.
-- **Discord Rich Presence** — in-app login, live track/artist/album and progress.
-- **Scrobbling** to Last.fm and ListenBrainz.
-- **Pluggable sources** — add, edit, test and health-check module sources.
+## Yandex Music account
 
-    </td>
-    <td width="50%" valign="top">
+LUMEN currently connects using a Yandex Music OAuth token. The token is checked before it is saved. On Windows it is protected with **Windows DPAPI** and is not stored in the repository or a plaintext preferences file.
 
-#### Experience
-- **Animated album canvas** — motion artwork on the now-playing screen.
-- **Word-synced lyrics** — word/syllable-level highlighting from multiple sources.
-- **Lyrics providers** — credit to [lrc.red](https://lrc.red), [BiniLyrics](https://github.com/binimum), [BetterLyrics](https://github.com/better-lyrics/better-lyrics), [PaxSenix](https://lyrics.paxsenix.org), [LyricsPlus](https://github.com/ibratabian17/YouLyPlus), [SimpMusic](https://github.com/maxrave-dev/SimpMusic), [Unison](https://unison.boidu.dev), [Megalobiz](https://www.megalobiz.com), [KuGou](https://www.kugou.com), [LRCLIB](https://lrclib.net), [Musixmatch](https://www.musixmatch.com) and [Genius](https://genius.com).
-- **Dynamic, artwork-driven theming** — Material palette extracted from album art.
-- **Frosted-glass UI** — Telegram-style translucent bars via Haze, Material 3 theming.
+Treat the token like a password. Do not paste it into public issues, commit it, or send it to other people.
 
-#### Controls & Tweaks
-- **Per-network audio quality** — separate quality ceilings for Wi-Fi and mobile data.
-- **Playback speed control** (0.5×–2.0×) and **skip silence**.
-- **Sleep timer** — fixed presets or "stop after this track".
-- **System equalizer** integration.
-- **Stats for nerds** — codec, bit depth, sample rate, and more on the now-playing screen.
+The Yandex Music API used by this project is unofficial and may change without notice. LUMEN is an independent third-party client and is not affiliated with or endorsed by Yandex. Use of Yandex Music remains subject to Yandex's terms and the laws that apply where you live.
 
-    </td>
-  </tr>
-</table>
+## Upstream and attribution
 
-</div>
+This repository is a fork/adaptation of [RamBox](https://github.com/raihan-dev404/RamBox), which itself includes work from [BitChord](https://github.com/Kushagra-Singh/BitChord) and other open-source projects. Original source notices and third-party credits are retained; see [NOTICE.md](NOTICE.md).
 
+LUMEN-specific changes include replacing the built-in YouTube Music catalogue path with the Yandex Music integration, adapting account handling, playback resolution, library/playlist access and lyrics lookup, and renaming the desktop product.
 
+## License
 
----
-
-<div align="center">
-
-<h1><a id="download"></a>Download</h1>
-
-<a href="https://github.com/raihan-dev404/RamBox/releases" target="_blank" rel="noopener noreferrer"><img src="https://cdn.jsdelivr.net/gh/JMcrafter26/badges@main/src/assets/supported/android/cozy.svg" alt="Download for Android" height="55"/></a>
-
-Grab the latest signed APK from the [Releases](https://github.com/raihan-dev404/RamBox/releases) page. Sideloading requires enabling "Install unknown apps" for whichever app you download it with.
-
-For the Windows and Linux desktop app, see [DESKTOP.md](DESKTOP.md).
-
-</div>
-
----
-
-<div align="center">
-
-<h1><a id="contributing"></a>Contributing</h1>
-
-We welcome contributions to RamBox! Please review our [Contributing Guide](CONTRIBUTING.md) and [Code of Conduct](CODE_OF_CONDUCT.md) before submitting a Pull Request.
-
-[**Contributing Guide**](CONTRIBUTING.md) · [**Code of Conduct**](CODE_OF_CONDUCT.md) · [**Maintainers**](MAINTAINERS.md) · [**Additional Docs**](ADDITIONAL.md)
-
-
-</div>
-
----
-
----
-
-<div align="center">
-
-<h1><a id="disclaimer"></a>Disclaimer & Legal Notice</h1>
-
-RamBox is an independent, community-driven third-party audio player and client. It is **not** associated with Google LLC, YouTube Music, Deezer, Telegram, or any of their parent companies.
-
-* **No Media Hosting:** RamBox does not host, upload, or store copyrighted music files. It operates strictly as an interface to scan local device storage or stream media directly from public, public-facing, or user-authenticated APIs.
-* **Fair Use & API Usage:** This software is created solely for personal research, educational, and fair-use purposes. The user is entirely responsible for ensuring their usage aligns with their local copyright laws and YouTube Terms of Service.
-* **No Ad-Blocking Guarantee:** While RamBox focuses on providing a clean listening environment, it does not guarantee permanent bypasses or modifications to commercial third-party platform conditions.
-* **Copyleft:** RamBox is free software under the GPLv3. The license does not let anyone forbid others from selling or redistributing copies, but any distribution must come with the Corresponding Source under the same license.
-
-</div>
-
----
-
-<div align="center">
-
-<h1><a id="license"></a>License</h1>
-
-This project is licensed under the **GNU General Public License v3.0 (GPLv3)**. See the [LICENSE](LICENSE) file for details.
-
-</div>
-
----
-
-## Hum or sing to search (new)
-
-Tap the mic in the Search bar.
-
-- **Sing**: sing a few words; Android's speech recognition turns them into text and RamBox searches for it. No setup.
-- **Hum**: hum the tune for about 10 seconds; the audio is matched by ACRCloud. Needs your own ACRCloud project keys (entered once in the sheet and stored on the phone only).
-
----
-
-## Credits
-
-RamBox is a fork of BitChord by Kushagra Singh, used under the GPLv3 (see [NOTICE.md](NOTICE.md)). Many thanks to the original author and to every open-source library this app builds on.
-
-## Build from source
-
-1. Install Android Studio and open this folder.
-2. Let Gradle sync, choose the `prodDebug` build variant, and press Run.
-3. For a release APK: **Build → Generate Signed App Bundle / APK → APK → prodRelease**.
+LUMEN is distributed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](LICENSE). If you distribute a modified build, you must comply with the GPL-3.0 terms, including making the corresponding source available under the same license and retaining applicable copyright and attribution notices.
