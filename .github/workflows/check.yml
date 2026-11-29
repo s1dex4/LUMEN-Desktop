@@ -2,7 +2,7 @@ name: Check
 
 on:
   push:
-    branches: [main]
+    branches: [main, "lumen/yandex-migration"]
   pull_request:
 
 concurrency:
