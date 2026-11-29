@@ -242,7 +242,7 @@ jobs:
         run: |
           jar=$(ls desktopApp/build/compose/binaries/main/app/LUMEN/app/desktopApp*.jar)
           jar tf "$jar" | grep -q 'native/rambox_analysis.dll'
-          jar tf "$jar" | grep -q 'models/.*\\.onnx'
+          jar tf "$jar" | grep -Eq 'models/.*[.]onnx'
           jar tf "$jar" | grep -q 'native/rambox_smtc.dll'
 
       - name: Upload Windows x64 app
