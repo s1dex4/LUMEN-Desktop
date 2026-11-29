@@ -39,7 +39,7 @@ jobs:
 
       - name: The analyser is in the jar
         run: |
-          jar=$(ls desktopApp/build/compose/binaries/main/app/RamBox/lib/app/desktopApp*.jar)
+          jar=$(ls desktopApp/build/compose/binaries/main/app/LUMEN/lib/app/desktopApp*.jar)
           jar tf "$jar" | grep -q 'native/librambox_analysis.so'
           jar tf "$jar" | grep -q 'models/.*\.onnx'
 
@@ -84,7 +84,7 @@ jobs:
       - name: The analyser is in the jar
         shell: bash
         run: |
-          jar=$(ls desktopApp/build/compose/binaries/main/app/RamBox/app/desktopApp*.jar)
+          jar=$(ls desktopApp/build/compose/binaries/main/app/LUMEN/app/desktopApp*.jar)
           jar tf "$jar" | grep -q 'native/rambox_analysis.dll'
           jar tf "$jar" | grep -q 'models/.*\.onnx'
           # WinRT, so only MSVC can build it and only this job ever does.
@@ -128,7 +128,7 @@ jobs:
 
       - name: The analyser and models are in the jar
         run: |
-          jar=$(ls desktopApp/build/compose/binaries/main/app/RamBox.app/Contents/app/desktopApp*.jar)
+          jar=$(ls desktopApp/build/compose/binaries/main/app/LUMEN.app/Contents/app/desktopApp*.jar)
           jar tf "$jar" | grep -q 'models/.*\.onnx'
 
       - name: Upload test reports

@@ -4,9 +4,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import com.music.rambox.ui.player.PlayerPlatform
 import com.music.rambox.data.DebugLog
 import com.music.rambox.data.TrackLog
-import com.music.rambox.data.innertube.InnerTubeXResolver
-import com.music.rambox.data.innertube.StreamResolver
-import com.music.rambox.data.innertube.potoken.PoTokenGenerator
 import com.music.rambox.data.lyrics.LyricsTranslation
 import com.music.rambox.data.spotify.SpotifyLibrary
 import androidx.compose.runtime.LaunchedEffect
@@ -28,7 +25,6 @@ import org.jetbrains.compose.resources.painterResource
 
 fun main() {
     // Before any WebView exists, so the sign-in window can start over with an empty jar.
-    DesktopWebCookies.install()
     DesktopWindowVisibility.install()
     // The player is the phone's, from the shared UI module; this is what it reads underneath.
     PlayerPlatform.install(DesktopPlayerHost)
@@ -43,24 +39,11 @@ fun main() {
     SpotifyLibrary.auth = SpotifyLibrary.Auth {
         DesktopSpotifyToken.accessToken()?.let { SpotifyLibrary.Tokens(it, DesktopSpotifyToken.clientToken()) }
     }
-    // Desktop follows its own language picker (zh-Hant / zh-Hans preserved).
-    com.music.rambox.data.innertube.Innertube.appLanguage = { DesktopStrings.resolvedTag() }
-    // YouTube playback is the phone's StreamResolver over InnerTubeX, with BotGuard PoTokens
-    // minted in JavaFX's WebView where the phone uses Android's.
     TrackLog.echo = { level, tag, message, error ->
         DesktopTrackLog.log("$tag/$level: $message" + (error?.let { " (${it.message})" } ?: ""))
     }
-    StreamResolver.maxKbps = {
-        DesktopStreamClient.ceiling.get() ?: DesktopSourceRegistry.ceiling(null).maxKbps
-    }
-    InnerTubeXResolver.init(
-        filesDir = DesktopMediaCache.directory.toFile(),
-        store = DesktopInnerTubeXStore,
-        poTokenProvider = PoTokenGenerator(
-            createMinter = { DesktopPoTokenWebView.getNewPoTokenGenerator() },
-            available = { DesktopPoTokenWebView.available },
-        ).asTokenProvider(),
-    )
+    // Restore the encrypted OAuth session at launch; the root composable refreshes its account state.
+    kotlinx.coroutines.runBlocking { YandexMusicApi.restore() }
     // The public "apps open right now" count; see Presence.
     DesktopPresence.install()
     desktopMain()
@@ -94,7 +77,7 @@ private fun desktopMain() = application {
     Window(
         onCloseRequest = { if (DesktopWindowVisibility.onCloseRequest()) exitApplication() },
         visible = visible,
-        title = "RamBox",
+        title = "LUMEN",
         icon = painterResource(Res.drawable.logo),
         state = state,
         // No system title bar on Windows, where the application draws its own instead — see
@@ -179,7 +162,7 @@ private fun desktopMain() = application {
             LocalDesktopWindowActions provides actions,
             LocalDesktopWindowScope provides this,
         ) {
-            RamBoxDesktopApp()
+            LumenDesktopApp()
         }
     }
 }

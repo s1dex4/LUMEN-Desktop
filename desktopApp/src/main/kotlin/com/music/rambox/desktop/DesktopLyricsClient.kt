@@ -72,7 +72,10 @@ object DesktopLyricsClient {
         val asked = only?.let(::lyricsSourceNamed)?.let(::listOf) ?: configured
         // Every source unticked is a state the listener can reach, and it means the same thing as
         // the feature being off.
-        if (asked.isEmpty()) return Result.failure(IllegalStateException("No lyrics sources are enabled"))
+        val isYandexTrack = song.videoId.startsWith("ym:")
+        if (asked.isEmpty() && !isYandexTrack) {
+            return Result.failure(IllegalStateException("No lyrics sources are enabled"))
+        }
 
         val cacheKey = "${song.videoId}|$durationMs|${only.orEmpty()}"
         cache[cacheKey]?.takeIf { System.currentTimeMillis() - it.createdAt < CACHE_TTL_MS }?.let { return it.result }
@@ -82,9 +85,28 @@ object DesktopLyricsClient {
         val embedded = if (only == null) embedded(song) else null
         val result = if (embedded != null) {
             Result.success(DesktopLyrics("Downloaded", embedded))
+        } else if (song.videoId.startsWith("ym:") && (only == null || only == "Яндекс Музыка")) {
+            YandexMusicApi.lyrics(song).map { lyrics ->
+                DesktopLyrics(
+                    source = if (lyrics.format == "LRC") "Яндекс Музыка · Синхронизированный текст" else "Яндекс Музыка · Текст песни",
+                    lines = lyrics.lines,
+                )
+            }.recoverCatching { failure ->
+                val found = LyricsRepository.lyrics(
+                    videoId = song.videoId.removePrefix("ym:"),
+                    title = song.title,
+                    artist = song.artist,
+                    durationMs = durationMs,
+                    album = song.albumName,
+                    sources = asked.toSet(),
+                    order = asked,
+                    prioritizeSyllableSync = persistence.boolean(KEY_PRIORITIZE_SYLLABLES, false),
+                ) ?: throw failure
+                DesktopLyrics(found.source.label, found.lines)
+            }
         } else {
             val found = LyricsRepository.lyrics(
-                videoId = song.videoId,
+                videoId = song.videoId.removePrefix("ym:"),
                 title = song.title,
                 artist = song.artist,
                 durationMs = durationMs,

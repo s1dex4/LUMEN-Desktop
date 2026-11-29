@@ -1,11 +1,7 @@
 package com.music.rambox.desktop
 
 import com.music.rambox.data.model.Song
-import com.music.rambox.data.NerdStats
-import com.music.rambox.data.innertube.StreamResolver
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -110,7 +106,7 @@ data class DesktopStreamFormat(
     val isHiRes: Boolean
         get() = isLossless && ((bitDepth ?: 0) > 16 || (sampleRateHz ?: 0) > 48_000)
 
-    /** Lossy, but the top of what lossy gets — a 320kbps AAC rather than YouTube's 160kbps Opus. */
+    /** Lossy, but the top of what lossy gets — a high-bitrate AAC stream rather than a low-bitrate compressed stream. */
     val isHiQuality: Boolean
         get() = !isLossless && (kbps ?: 0) >= HI_QUALITY_KBPS
 
@@ -162,54 +158,12 @@ data class DesktopStreamFormat(
 }
 
 /**
- * A YouTube track's stream, resolved the way the phone resolves it.
- *
- * The phone's own [StreamResolver], shared from `:shared`: InnerTubeX's
- * live-benchmarked client catalog and cipher tiers first, each minted URL
- * probed before it is trusted, NewPipe as the one fallback, and a track that
- * cannot play remembered as such. The media fetch wears the headers of
- * whichever client minted the URL.
+ * Turns a Yandex catalogue track into a stream the native desktop audio engine can open.
+ * Signed URLs are short-lived, so the manifest is resolved immediately before playback.
  */
 internal object DesktopStreamClient {
-    suspend fun resolve(song: Song, maxKbps: Int = Int.MAX_VALUE): Result<DesktopStream> = runCatching {
-        val url = withContext(Dispatchers.IO) {
-            ceiling.set(maxKbps)
-            try {
-                StreamResolver.resolve(song.videoId)
-            } finally {
-                ceiling.remove()
-            }
-        }
-        DesktopTrackLog.log("  youtube: resolved '${song.title}' through InnerTubeX")
-        DesktopStream(
-            url = url,
-            format = DesktopStreamFormat(
-                codec = mimeOf(url),
-                kbps = NerdStats.pickedBitrateKbps(song.videoId),
-            ),
-            headers = StreamResolver.mediaHeadersFor(url),
-            sourceId = "youtube",
-            // Google's media servers answer 403 to a request for a whole file and 206 to one for
-            // a window of it, and FFmpeg's own HTTP client asks for the whole thing.
-            windowedReads = true,
-        )
-    }
+    suspend fun resolve(song: Song, @Suppress("UNUSED_PARAMETER") maxKbps: Int = Int.MAX_VALUE): Result<DesktopStream> =
+        YandexMusicApi.stream(song, maxKbps).map { it.copy(sourceId = "yandex") }
 
     suspend fun resolveUrl(song: Song): Result<String> = resolve(song).map(DesktopStream::url)
-
-    /**
-     * The ceiling a resolve on this thread was asked for, read by
-     * [StreamResolver.maxKbps] — the phone reads its own setting there instead.
-     */
-    internal val ceiling = ThreadLocal<Int>()
-
-    /** `mime=audio/webm` off a googlevideo URL: the container, which is what FFmpeg is told. */
-    private fun mimeOf(url: String): String? =
-        runCatching { java.net.URI(url).rawQuery }.getOrNull()
-            ?.split('&')
-            ?.firstOrNull { it.startsWith("mime=") }
-            ?.substringAfter('=')
-            ?.let { java.net.URLDecoder.decode(it, "UTF-8") }
-            ?.substringAfterLast('/')
-            ?.lowercase()
 }

@@ -73,7 +73,7 @@ class DesktopPersistence {
 
     fun saveQueue(songs: List<Song>) = writeSongs(KEY_QUEUE, songs.take(MAX_QUEUE))
 
-    /** Tracks pinned to YouTube's own upload — see [DesktopOriginalVersion]. */
+    /** Tracks pinned to Яндекс's own upload — see [DesktopOriginalVersion]. */
     internal fun originalVersionIds(): Set<String> = readLines(KEY_ORIGINAL_VERSIONS).toSet()
 
     internal fun saveOriginalVersionIds(ids: Set<String>) = writeLines(KEY_ORIGINAL_VERSIONS, ids.toList())
@@ -122,7 +122,7 @@ class DesktopPersistence {
             DesktopTrackLog.log("stored sources could not be read; leaving them untouched")
             return listOf(
                 DesktopSourceConfig("jiosaavn", DesktopSourceKind.JIOSAAVN, enabled = sourceEnabled("jiosaavn")),
-                DesktopSourceConfig("youtube", DesktopSourceKind.YOUTUBE),
+                DesktopSourceConfig("yandex", DesktopSourceKind.YANDEX),
             )
         }
         // A build-seeded module index is no longer carried, and the one this app used to ship has
@@ -139,15 +139,15 @@ class DesktopPersistence {
                     ),
                 )
             }
-            if (none { it.kind == DesktopSourceKind.YOUTUBE }) {
-                add(DesktopSourceConfig("youtube", DesktopSourceKind.YOUTUBE))
+            if (none { it.kind == DesktopSourceKind.YANDEX }) {
+                add(DesktopSourceConfig("yandex", DesktopSourceKind.YANDEX))
             }
         }
 
-        // YouTube remains the non-removable catalogue fallback, matching the Android source
+        // Яндекс remains the non-removable catalogue fallback, matching the Android source
         // registry.
         val normalized = withBuiltIns.map {
-            if (it.kind == DesktopSourceKind.YOUTUBE && !it.enabled) it.copy(enabled = true) else it
+            if (it.kind == DesktopSourceKind.YANDEX && !it.enabled) it.copy(enabled = true) else it
         }.inSourceOrder()
         if (stored == null || normalized != stored || (DesktopPlatform.isWindows && protected == null)) {
             saveSourceConfigs(normalized)

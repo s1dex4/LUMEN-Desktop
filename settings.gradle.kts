@@ -15,7 +15,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "RamBox"
+rootProject.name = "LUMEN"
 include(":shared")
 include(":sharedUi")
 include(":desktopApp")

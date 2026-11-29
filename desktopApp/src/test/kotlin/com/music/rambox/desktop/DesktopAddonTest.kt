@@ -38,7 +38,7 @@ class DesktopAddonTest {
 
         assertEquals("source-1", parsed?.sourceId)
         assertEquals("tidal/12345", parsed?.trackId)
-        // An ordinary YouTube id is not an addon track.
+        // A plain catalogue track id is not an addon track.
         assertNull(DesktopAddonSource.parseTrack("dQw4w9WgXcQ"))
     }
 
@@ -179,7 +179,7 @@ class DesktopAddonTest {
     @Test
     fun sourcesAreWalkedByRankAndThenByTheOrderTheyAreStoredIn() {
         val configs = listOf(
-            DesktopSourceConfig("youtube", DesktopSourceKind.YOUTUBE),
+            DesktopSourceConfig("yandex", DesktopSourceKind.YANDEX),
             DesktopSourceConfig("jio", DesktopSourceKind.JIOSAAVN),
             DesktopSourceConfig("addon-2", DesktopSourceKind.ADDON, baseUrl = "https://b.example"),
             DesktopSourceConfig("legacy", DesktopSourceKind.MODULE, baseUrl = "https://m.example"),
@@ -187,7 +187,7 @@ class DesktopAddonTest {
         )
 
         assertEquals(
-            listOf("addon-2", "addon-1", "legacy", "jio", "youtube"),
+            listOf("addon-2", "addon-1", "legacy", "jio", "yandex"),
             configs.inSourceOrder().map { it.id },
         )
     }
@@ -197,7 +197,7 @@ class DesktopAddonTest {
         assertTrue(DesktopSourceConfig("a", DesktopSourceKind.ADDON).isUserAdded)
         assertTrue(DesktopSourceConfig("c", DesktopSourceKind.CUSTOM_MODULE).isUserAdded)
         assertFalse(DesktopSourceConfig("j", DesktopSourceKind.JIOSAAVN).isUserAdded)
-        assertFalse(DesktopSourceConfig("y", DesktopSourceKind.YOUTUBE).isUserAdded)
+        assertFalse(DesktopSourceConfig("y", DesktopSourceKind.YANDEX).isUserAdded)
     }
 
     @Test
@@ -213,14 +213,14 @@ class DesktopAddonTest {
     @Test
     fun userAddedSourcesCanBeReorderedWithoutMovingBuiltInsIntoTheirGroup() {
         val sources = listOf(
-            DesktopSourceConfig("youtube", DesktopSourceKind.YOUTUBE),
+            DesktopSourceConfig("yandex", DesktopSourceKind.YANDEX),
             DesktopSourceConfig("a", DesktopSourceKind.ADDON, baseUrl = "https://a.example"),
             DesktopSourceConfig("jio", DesktopSourceKind.JIOSAAVN),
             DesktopSourceConfig("b", DesktopSourceKind.ADDON, baseUrl = "https://b.example"),
         )
 
         assertEquals(
-            listOf("b", "a", "jio", "youtube"),
+            listOf("b", "a", "jio", "yandex"),
             moveUserSource(sources, "b", -1).map { it.id },
         )
     }

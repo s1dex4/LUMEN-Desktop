@@ -1,7 +1,5 @@
 package com.music.rambox.desktop
 
-import com.music.rambox.data.YtMusicRepository
-import com.music.rambox.data.innertube.Innertube
 import com.music.rambox.data.model.ArtistPage
 import com.music.rambox.data.model.BrowseItem
 import com.music.rambox.data.model.BrowseType
@@ -19,124 +17,76 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
 /**
- * The desktop's door onto YouTube Music.
- *
- * Nothing here talks to YouTube itself any more: every call is the phone's own
- * [YtMusicRepository] / [Innertube], shared from `:shared`, so a parsing fix
- * lands on both at once. What stays is the desktop's calling convention — the
- * names its pages already use, and [DesktopCollection] for a browsed page.
+ * LUMEN Desktop's catalogue gateway. Every remote catalogue operation now goes
+ * through the Yandex Music adapter; the player and screens keep their shared
+ * queue/page models so that the desktop presentation does not need a rewrite.
  */
 object DesktopSearchClient {
+    suspend fun search(query: String, filter: SearchFilter = SearchFilter.SONGS): Result<List<SearchResult>> =
+        YandexMusicApi.search(query, filter)
 
-    suspend fun search(
-        query: String,
-        filter: SearchFilter = SearchFilter.SONGS,
-    ): Result<List<SearchResult>> {
-        if (query.isBlank()) return Result.failure(IllegalArgumentException("Search query cannot be empty"))
-        return YtMusicRepository.search(query.trim(), filter)
-    }
-
-    suspend fun home(): Result<HomeFeed> = YtMusicRepository.home()
-
-    suspend fun moreHome(token: String): Result<HomeFeed> = YtMusicRepository.moreHome(token)
-
-    suspend fun homeSupplement(browseId: String): Result<List<HomeShelf>> =
-        YtMusicRepository.homeSupplement(browseId)
-
-    val HOME_SUPPLEMENT_BROWSE_IDS: List<String> get() = YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS
-
-    suspend fun moodAndGenres(): Result<List<MoodGenreSection>> = YtMusicRepository.moodAndGenres()
-
+    suspend fun home(): Result<HomeFeed> = YandexMusicApi.home()
+    suspend fun homeRecentlyPlayed(): Result<HomeShelf?> = YandexMusicApi.homeRecentlyPlayed()
+    suspend fun moreHome(token: String): Result<HomeFeed> = YandexMusicApi.moreHome(token)
+    suspend fun homeSupplement(browseId: String): Result<List<HomeShelf>> = YandexMusicApi.homeSupplement(browseId)
+    val HOME_SUPPLEMENT_BROWSE_IDS: List<String> get() = YandexMusicApi.HOME_SUPPLEMENT_BROWSE_IDS
+    suspend fun moodAndGenres(): Result<List<MoodGenreSection>> = YandexMusicApi.moodAndGenres()
     suspend fun moodGenreShelves(browseId: String, params: String?): Result<List<HomeShelf>> =
-        YtMusicRepository.moodGenreShelves(browseId, params)
-
+        YandexMusicApi.moodGenreShelves(browseId, params)
     suspend fun moodGenreArtwork(browseId: String, params: String?): Result<String?> =
-        YtMusicRepository.moodGenreArtwork(browseId, params)
+        YandexMusicApi.moodGenreArtwork(browseId, params)
 
-    /** An album, playlist or artist song list, in the shape the desktop's collection page draws. */
     suspend fun browse(browseId: String, fallback: BrowseItem? = null): Result<DesktopCollection> =
-        YtMusicRepository.browseSongs(browseId).map { page ->
-            val header = page.header
-            DesktopCollection(
-                browseId = browseId,
-                title = header?.title?.takeIf(String::isNotBlank)
-                    ?: fallback?.title?.takeIf(String::isNotBlank)
-                    ?: "Collection",
-                subtitle = header?.subtitle?.takeIf(String::isNotBlank) ?: fallback?.subtitle.orEmpty(),
-                thumbnailUrl = header?.thumbnailUrl ?: fallback?.thumbnailUrl,
-                type = fallback?.type?.takeIf { it != BrowseType.OTHER } ?: browseTypeOf(browseId),
-                songs = page.songs,
-                continuation = page.continuation,
-                owned = page.owned,
-            )
-        }
+        YandexMusicApi.browse(browseId, fallback)
 
-    /** The rows after a collection's first page, and the token after those. */
     suspend fun moreCollectionSongs(
         token: String,
-        @Suppress("UNUSED_PARAMETER") artistFallback: String? = null,
-    ): Result<Pair<List<Song>, String?>> =
-        YtMusicRepository.moreSongs(token).map { it.songs to it.continuation }
+        artistFallback: String? = null,
+    ): Result<Pair<List<Song>, String?>> = YandexMusicApi.moreCollectionSongs(token, artistFallback)
 
-    suspend fun history(): Result<List<Song>> = YtMusicRepository.history()
+    suspend fun history(): Result<List<Song>> = YandexMusicApi.history()
+    suspend fun radio(videoId: String): Result<List<Song>> = YandexMusicApi.radio(videoId)
+    suspend fun trackLinks(videoId: String): Result<Song> = YandexMusicApi.trackLinks(videoId)
+    suspend fun library(): Result<LibraryPage> = YandexMusicApi.library()
+    suspend fun syncLikedIds(firstToken: String, onIds: suspend (Set<String>) -> Unit) =
+        YandexMusicApi.syncLikedIds(firstToken, onIds)
 
-    suspend fun radio(videoId: String): Result<List<Song>> = YtMusicRepository.radio(videoId)
-
-    suspend fun trackLinks(videoId: String): Result<Song> = YtMusicRepository.trackLinks(videoId)
-
-    suspend fun library(): Result<LibraryPage> = YtMusicRepository.library()
-
-    /** Follows Liked Music's pages past the first, handing each page's ids over as it lands. */
-    suspend fun syncLikedIds(firstToken: String, onIds: suspend (Set<String>) -> Unit) {
-        val seen = HashSet<String>()
-        var next: String? = firstToken
-        while (next != null && seen.add(next)) {
-            val page = YtMusicRepository.moreSongs(next).getOrNull() ?: return
-            onIds(page.songs.mapTo(HashSet()) { it.videoId })
-            next = page.continuation
-        }
-    }
-
-    suspend fun rate(videoId: String, status: LikeStatus): Result<Unit> = YtMusicRepository.rate(videoId, status)
-
-    suspend fun artistPage(browseId: String): Result<ArtistPage> = YtMusicRepository.artistPage(browseId)
-
+    suspend fun rate(videoId: String, status: LikeStatus): Result<Unit> = YandexMusicApi.rate(videoId, status)
+    suspend fun artistPage(browseId: String): Result<ArtistPage> = YandexMusicApi.artistPage(browseId)
+    suspend fun findArtistPageId(name: String): Result<String?> = YandexMusicApi.findArtistPageId(name)
     suspend fun setSubscribed(channelId: String, subscribed: Boolean): Result<Unit> =
-        YtMusicRepository.setSubscribed(channelId, subscribed)
+        YandexMusicApi.setSubscribed(channelId, subscribed)
 
     suspend fun createPlaylist(
         title: String,
         privacy: PlaylistPrivacy,
         videoIds: List<String> = emptyList(),
-    ): Result<String> = YtMusicRepository.createPlaylist(title, privacy, videoIds)
+    ): Result<String> = YandexMusicApi.createPlaylist(title, privacy, videoIds)
 
-    suspend fun deletePlaylist(playlistId: String): Result<Unit> = YtMusicRepository.deletePlaylist(playlistId)
-
+    suspend fun deletePlaylist(playlistId: String): Result<Unit> = YandexMusicApi.deletePlaylist(playlistId)
     suspend fun renamePlaylist(playlistId: String, title: String): Result<Unit> =
-        YtMusicRepository.renamePlaylist(playlistId, title)
+        YandexMusicApi.renamePlaylist(playlistId, title)
 
     suspend fun addToPlaylist(playlistId: String, videoIds: List<String>): Result<Map<String, String>> =
-        YtMusicRepository.addToPlaylist(playlistId, videoIds)
+        YandexMusicApi.addToPlaylist(playlistId, videoIds)
 
     suspend fun removeFromPlaylist(playlistId: String, entries: List<Pair<String, String>>): Result<Unit> =
-        YtMusicRepository.removeFromPlaylist(playlistId, entries)
+        YandexMusicApi.removeFromPlaylist(playlistId, entries)
 
-    suspend fun searchTypeahead(input: String): Result<List<SearchResult>> =
-        YtMusicRepository.searchTypeahead(input).map { it.rows }
+    suspend fun searchTypeahead(input: String): Result<List<SearchResult>> = YandexMusicApi.searchTypeahead(input)
+    suspend fun searchSuggestions(input: String): Result<List<String>> = YandexMusicApi.searchSuggestions(input)
 
-    suspend fun searchSuggestions(input: String): Result<List<String>> = YtMusicRepository.searchSuggestions(input)
+    // Account sessions in LUMEN are one Yandex OAuth token, not Google profiles or channel cookies.
+    suspend fun accountMenu(): Result<JsonObject> =
+        Result.failure(UnsupportedOperationException("Google account menus are not used by LUMEN."))
 
-    suspend fun accountMenu(): Result<JsonObject> = runCatching { Innertube.accountMenu() }
+    suspend fun accountsList(): Result<JsonObject> =
+        Result.failure(UnsupportedOperationException("Google channel switching is not used by LUMEN."))
 
-    suspend fun accountsList(): Result<JsonObject> = runCatching { Innertube.accountsList() }
-
-    /** The account's own playlists among a library shelf's items — the ones an edit can target. */
     internal fun userPlaylists(items: List<com.music.rambox.data.model.ShelfItem>) =
-        com.music.rambox.data.innertube.InnertubeParser.parseUserPlaylists(items)
+        YandexMusicApi.userPlaylists(items)
 
-    internal fun isVideoId(id: String): Boolean = VIDEO_ID.matches(id)
-
-    private val VIDEO_ID = Regex("""[A-Za-z0-9_-]{11}""")
+    internal fun isVideoId(id: String): Boolean = YandexMusicApi.isTrackId(id)
 
     /** Every object named [name] anywhere under [root], depth first. */
     internal fun renderers(root: JsonElement, name: String): List<JsonObject> = buildList {
@@ -161,26 +111,19 @@ data class DesktopCollection(
     val thumbnailUrl: String?,
     val type: BrowseType,
     val songs: List<Song>,
-    /** The token for the rows after these, or null once there are none. */
     val continuation: String? = null,
-    /**
-     * Whether this is a playlist the account made, rather than one it saved — null when the page
-     * does not say, or when it is not a playlist at all.
-     */
     val owned: Boolean? = null,
-    /**
-     * A page opened before its tracks have arrived: the id and whatever the card that opened it
-     * knew, drawn as a loader until the browse answers.
-     */
     val loading: Boolean = false,
 ) {
-    /** The raw id an edit is addressed to; the browse id carries a `VL` prefix. */
-    val playlistId: String get() = browseId.removePrefix("VL")
+    /** The playlist kind in Yandex's uid:kind identity, or the legacy id. */
+    val playlistId: String
+        get() = if (browseId.startsWith("ym:playlist:")) browseId.substringAfterLast(':')
+        else browseId.removePrefix("VL")
 }
 
 internal fun browseTypeOf(browseId: String): BrowseType = when {
-    browseId.startsWith("MPREb_") || browseId.startsWith("OLAK5uy_") -> BrowseType.ALBUM
-    browseId.startsWith("VL") -> BrowseType.PLAYLIST
-    browseId.startsWith("UC") -> BrowseType.ARTIST
+    browseId.startsWith("ym:album:") || browseId.startsWith("MPREb_") || browseId.startsWith("OLAK5uy_") -> BrowseType.ALBUM
+    browseId.startsWith("ym:playlist:") || browseId.startsWith("VL") -> BrowseType.PLAYLIST
+    browseId.startsWith("ym:artist:") || browseId.startsWith("UC") -> BrowseType.ARTIST
     else -> BrowseType.OTHER
 }
