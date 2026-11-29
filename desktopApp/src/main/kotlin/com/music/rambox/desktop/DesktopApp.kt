@@ -2133,7 +2133,7 @@ fun RamBoxDesktopApp() {
         searchError = null
         scope.launch {
             try {
-                DesktopMusicSources.search(query, searchFilter).fold(
+                DesktopSearchClient.search(query, searchFilter).fold(
                     onSuccess = { rows ->
                         searchRows = rows
                         if (typedHit == null) {
@@ -2512,7 +2512,7 @@ fun RamBoxDesktopApp() {
     }
 
     suspend fun loadExplore() {
-        if (!youtubeSourceEnabled) {
+        if (!yandexSourceEnabled) {
             exploreState = UiState.Error("Подключи Яндекс Музыку в настройках LUMEN")
             return
         }
@@ -6043,7 +6043,7 @@ private fun DesktopSettingsScreen(
                             } else {
                                 null
                             },
-                            onToggle = if (config.kind == DesktopSourceKind.YOUTUBE) {
+                            onToggle = if (config.kind == DesktopSourceKind.YANDEX) {
                                 null
                             } else {
                                 { onSourceEnabledChange(config, it) }
@@ -6241,7 +6241,7 @@ private fun DesktopSourceSettingsRow(
                 DesktopSourceKind.ADDON -> Icons.Rounded.Extension
                 DesktopSourceKind.CUSTOM_MODULE, DesktopSourceKind.MODULE -> Icons.Rounded.Extension
                 DesktopSourceKind.JIOSAAVN -> Icons.Rounded.GraphicEq
-                DesktopSourceKind.YOUTUBE -> Icons.Rounded.PlayCircle
+                DesktopSourceKind.YANDEX -> Icons.Rounded.PlayCircle
             },
             contentDescription = null,
             tint = DesktopAccent,
