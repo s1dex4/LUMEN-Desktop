@@ -1339,13 +1339,14 @@ fun RamBoxDesktopApp() {
         val hasNext = liveQueue.hasNext ||
             (repeatMode == DesktopRepeatMode.ALL && liveQueue.songs.isNotEmpty()) ||
             DesktopAutoplay.enabled(DesktopListenTogether.state.value, autoplay)
-        if (hasNext && current.song?.radioName == "Моя волна" &&
+        val currentSong = current.song
+        if (hasNext && currentSong?.radioName == "Моя волна" &&
             (current.durationMs <= 0L || current.positionMs < current.durationMs - 1_500L)
         ) {
             scope.launch(Dispatchers.IO) {
                 YandexMusicClient.waveFeedback(
                     "skip",
-                    current.song,
+                    currentSong,
                     totalPlayedSeconds = (current.positionMs / 1_000L).toInt(),
                 ).onFailure { DesktopTrackLog.log("my-wave: skip failed: ${it.message}") }
             }
@@ -1378,11 +1379,12 @@ fun RamBoxDesktopApp() {
         // Within 10 seconds, Previous goes to the previous song in queue.
         if (!liveQueue.hasPrevious) return
         val current = playbackEngine.state.value
-        if (current.song?.radioName == "Моя волна") {
+        val currentSong = current.song
+        if (currentSong?.radioName == "Моя волна") {
             scope.launch(Dispatchers.IO) {
                 YandexMusicClient.waveFeedback(
                     "skip",
-                    current.song,
+                    currentSong,
                     totalPlayedSeconds = (current.positionMs / 1_000L).toInt(),
                 ).onFailure { DesktopTrackLog.log("my-wave: skip failed: ${it.message}") }
             }
