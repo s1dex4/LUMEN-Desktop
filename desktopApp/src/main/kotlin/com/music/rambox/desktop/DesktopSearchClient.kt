@@ -175,8 +175,7 @@ object DesktopSearchClient {
         }
 
     /** True for the Yandex-prefixed track identifiers used by the desktop queue. */
-    internal fun isVideoId(id: String): Boolean =
-        id.startsWith("yandex:") && id.removePrefix("yandex:").substringBefore(':').isNotBlank()
+    internal fun isVideoId(id: String): Boolean = isYandexTrackKey(id)
 
     /** Retained as a JSON utility for settings and diagnostics that inspect API payloads. */
     internal fun renderers(root: JsonElement, name: String): List<JsonObject> = buildList {
