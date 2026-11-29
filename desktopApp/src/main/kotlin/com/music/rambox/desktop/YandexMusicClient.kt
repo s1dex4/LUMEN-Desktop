@@ -21,6 +21,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -493,21 +495,35 @@ internal object YandexMusicClient {
     ) {
         val tracks = videoIds.map(::trackRef).distinct()
         if (tracks.isEmpty()) return
+        require(tracks.all { it.second.isNotBlank() }) {
+            "Для добавления песни в плейлист Яндекса не хватает ID альбома."
+        }
         val revision = playlistRevision(token, uid, playlistId)
-        val diff = buildString {
-            append("{")
-            append("\"op\":\"insert\",")
-            append("\"at\":0,")
-            append("\"tracks\":[")
-            append(tracks.joinToString(",") { ref ->
-                "{\"id\":\"\${jsonEscape(ref.first)}\",\"albumId\":\"\${jsonEscape(ref.second)}\"}"
-            })
-            append("]}")
+        val diff = buildJsonArray {
+            add(
+                buildJsonObject {
+                    put("op", JsonPrimitive("insert"))
+                    put("at", JsonPrimitive(0))
+                    put(
+                        "tracks",
+                        buildJsonArray {
+                            tracks.forEach { (id, albumId) ->
+                                add(
+                                    buildJsonObject {
+                                        put("id", JsonPrimitive(id))
+                                        put("albumId", JsonPrimitive(albumId))
+                                    },
+                                )
+                            }
+                        },
+                    )
+                },
+            )
         }
         apiForm(
             token,
-            "/users/$uid/playlists/$playlistId/change-relative",
-            mapOf("revision" to revision.toString(), "diff" to diff),
+            "/users/$uid/playlists/$playlistId/change",
+            mapOf("revision" to revision.toString(), "diff" to diff.toString()),
         )
     }
 
