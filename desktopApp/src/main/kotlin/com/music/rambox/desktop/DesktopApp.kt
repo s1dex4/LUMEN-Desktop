@@ -2196,6 +2196,13 @@ fun LumenDesktopApp() {
                     playSong(song, source = source)
                 }
             }
+            browseId?.startsWith("ym:station:") == true -> startWaveStation(
+                DesktopWaveStation(
+                    title = item.title,
+                    subtitle = item.subtitle,
+                    stationId = browseId.removePrefix("ym:station:"),
+                ),
+            )
             // An artist is a page of its own, not a list of tracks with a photograph on top.
             browseTypeOf(browseId.orEmpty()) == BrowseType.ARTIST ->
                 openArtist(browseId!!, item.title)
@@ -2494,23 +2501,9 @@ fun LumenDesktopApp() {
         val generation = ++homeGeneration
         val signedIn = YandexMusicApi.isConnected
         homeIdentity = "$signedIn/${DesktopAccounts.activeAccountId()}"
-        // Keep the account's Liked Music shelf visible while Home refreshes. The old
-        // flow briefly replaced it with Loading and then lost it because the empty
-        // Home feed does not carry personal playlists.
-        val likedSongs = (libraryState as? UiState.Success)?.data?.likedSongs.orEmpty()
-        val likedShelf = likedSongs.take(36).takeIf { it.isNotEmpty() }?.let { songs ->
-            HomeShelf(
-                title = "Мне нравится",
-                subtitle = "${likedSongs.size} треков из твоей коллекции",
-                items = songs.map { song ->
-                    ShelfItem(song.title, song.artist, song.thumbnailUrl, song.videoId, null)
-                },
-            )
-        }
-        homeState = UiState.Success(listOfNotNull(likedShelf))
+        homeState = UiState.Loading
         homeContinuation = null
         homeSeenTitles.clear()
-        if (likedShelf != null) homeSeenTitles.add(likedShelf.title.lowercase())
         homeLoadingMore = false
         homeRecentsLoading = signedIn
         scope.launch {
@@ -2860,19 +2853,6 @@ fun LumenDesktopApp() {
             onSuccess = { page ->
                 // The continuation is a job to run, not page state — it is consumed below.
                 libraryState = UiState.Success(page.copy(likedContinuation = null))
-                if (page.likedSongs.isNotEmpty()) {
-                    publishHomeShelves(
-                        listOf(
-                            HomeShelf(
-                                title = "Мне нравится",
-                                subtitle = "${page.likedSongs.size} треков из твоей коллекции",
-                                items = page.likedSongs.take(36).map { song ->
-                                    ShelfItem(song.title, song.artist, song.thumbnailUrl, song.videoId, null)
-                                },
-                            ),
-                        ),
-                    )
-                }
                 DesktopTrackLog.log(
                     "library: ${page.likedSongs.size} liked, ${page.librarySongs.size} added, " +
                         "shelves ${page.shelves.joinToString { "${it.title}=${it.items.size}" }}",
@@ -7220,6 +7200,7 @@ private fun DesktopMyWavePage(
     onItemClick: (ShelfItem, String?) -> Unit,
     onUpcomingClick: (Song) -> Unit,
 ) {
+    var selectedHomeTab by remember { mutableStateOf("popular") }
     val moods = listOf("active" to "Бодрое", "fun" to "Весёлое", "calm" to "Спокойное", "sad" to "Грустное", "all" to "Любое")
     val characters = listOf("favorite" to "Любимое", "discover" to "Незнакомое", "popular" to "Популярное", "default" to "Любое")
     val languages = listOf("russian" to "Русский", "not-russian" to "Иностранный", "any" to "Любой")
@@ -7259,6 +7240,25 @@ private fun DesktopMyWavePage(
             }
         }
 
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = DesktopPageGutter),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilterChip(
+                selected = selectedHomeTab == "popular",
+                onClick = { selectedHomeTab = "popular" },
+                label = { Text("Популярное") },
+                colors = desktopChipColors(),
+            )
+            FilterChip(
+                selected = selectedHomeTab == "history",
+                onClick = { selectedHomeTab = "history" },
+                label = { Text("История") },
+                colors = desktopChipColors(),
+            )
+        }
+
+        if (selectedHomeTab == "popular") {
         Box(
             Modifier.fillMaxWidth().padding(horizontal = DesktopPageGutter)
                 .heightIn(min = 260.dp)
@@ -7401,10 +7401,10 @@ private fun DesktopMyWavePage(
             Modifier.fillMaxWidth().padding(start = DesktopPageGutter, end = DesktopPageGutter),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Станции", fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            Text("Подборки музыки", fontSize = 21.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.weight(1f))
             Text(
-                if (stationsLoading) "Загружаем станции…" else "Выбери станцию или жанр",
+                if (stationsLoading) "Загружаем станции…" else "Настроения, занятия, жанры и эпохи",
                 color = DesktopSecondary,
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -7469,9 +7469,58 @@ private fun DesktopMyWavePage(
             }
         }
 
-        shelves.forEach { shelf ->
+        shelves.filterNot { it.title.equals("Недавно прослушано", ignoreCase = true) }.forEach { shelf ->
             if (shelf.items.isNotEmpty()) {
-                DesktopShelf(shelf = shelf, onItemClick = onItemClick)
+                if (shelf.title.contains("чарт", ignoreCase = true) || shelf.title.contains("топ трек", ignoreCase = true)) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = DesktopPageGutter),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(shelf.title, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(22.dp)) {
+                            shelf.items.take(12).chunked(6).forEach { column ->
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    column.forEachIndexed { index, item ->
+                                        DesktopSongRow(
+                                            song = item.toSong(),
+                                            liked = item.videoId in likedIds,
+                                            onClick = { onItemClick(item, shelf.title) },
+                                            onToggleLike = null,
+                                            number = index + 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    DesktopShelf(shelf = shelf, onItemClick = onItemClick)
+                }
+            }
+        }
+        } else {
+            val historyShelf = shelves.firstOrNull {
+                it.title.equals("Недавно прослушано", ignoreCase = true) ||
+                    it.title.equals("История", ignoreCase = true)
+            }
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = DesktopPageGutter),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("История прослушивания", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                if (historyShelf == null || historyShelf.items.isEmpty()) {
+                    Text("Здесь появятся треки, которые ты слушал.", color = DesktopSecondary)
+                } else {
+                    historyShelf.items.forEachIndexed { index, item ->
+                        DesktopSongRow(
+                            song = item.toSong(),
+                            liked = item.videoId in likedIds,
+                            onClick = { onItemClick(item, "История") },
+                            onToggleLike = null,
+                            number = index + 1,
+                        )
+                    }
+                }
             }
         }
     }
