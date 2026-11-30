@@ -2027,7 +2027,13 @@ fun LumenDesktopApp() {
             DesktopPlaybackTracker.onTrackChanged(previous)
             if (endingSong?.radioName != null) {
                 val event = if (durationSeconds != null && previous >= durationSeconds - 2) "trackFinished" else "skip"
-                scope.launch { YandexMusicApi.sendRadioSessionFeedback(event, endingSong, previous) }
+                scope.launch {
+                    YandexMusicApi.sendRadioSessionFeedback(
+                        event,
+                        endingSong,
+                        previous.coerceAtLeast(0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                    )
+                }
             }
         }
     }
