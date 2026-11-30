@@ -941,14 +941,16 @@ internal object YandexMusicApi {
         // Yandex accepts id:albumId for tracks from the Liked Music library. Keep the
         // album part here; the stream resolver later reduces it to the audio track ID.
         return coroutineScope {
-            ids.chunked(50).map { batch ->
-                async {
-                    val query = batch.joinToString(",")
-                    request(token, "/tracks?track-ids=${enc(query)}")
-                        .array("result").orEmpty()
-                        .mapNotNull { it.asTrack() }
-                }
-            }.awaitAll().flatten().distinctBy(Song::videoId)
+            ids.chunked(50).chunked(4).flatMap { batchGroup ->
+                batchGroup.map { batch ->
+                    async {
+                        val query = batch.joinToString(",")
+                        request(token, "/tracks?track-ids=${enc(query)}")
+                            .array("result").orEmpty()
+                            .mapNotNull { it.asTrack() }
+                    }
+                }.awaitAll().flatten()
+            }.distinctBy(Song::videoId)
         }
     }
 
@@ -984,7 +986,7 @@ internal object YandexMusicApi {
             likedSongs = liked,
             librarySongs = emptyList(),
             shelves = listOfNotNull(
-                HomeShelf("Коллекция", listOf(likedCollection)).takeIf { liked.isNotEmpty() },
+                HomeShelf("Коллекция", listOf(likedCollection)),
                 if (playlists.isNotEmpty()) HomeShelf("Плейлисты", playlists) else null,
             ),
         )
