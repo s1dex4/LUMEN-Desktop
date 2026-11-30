@@ -22,6 +22,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -42,6 +44,7 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.time.Duration
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -83,6 +86,9 @@ internal object YandexMusicApi {
     val account: StateFlow<YandexAccount?> = _account.asStateFlow()
     val isConnected: Boolean get() = _account.value != null
     private var rotorBatchId: String? = null
+    private data class CachedStream(val value: DesktopStream, val expiresAtMillis: Long)
+    private val streamCache = ConcurrentHashMap<String, CachedStream>()
+    private val streamLocks = ConcurrentHashMap<String, Mutex>()
     private var rotorSessionId: String? = null
     private var rotorSessionBatchId: String? = null
     private val rotorSessionPlayedIds = ArrayList<String>()
@@ -1102,8 +1108,37 @@ internal object YandexMusicApi {
         track
     }
 
+    suspend fun prefetchStream(song: Song, maxKbps: Int = Int.MAX_VALUE) {
+        stream(song, maxKbps).onFailure {
+            DesktopTrackLog.log("Yandex stream prefetch failed for '${song.title}': ${it.message}")
+        }
+    }
+
     suspend fun stream(song: Song, maxKbps: Int = Int.MAX_VALUE): Result<DesktopStream> = runCatching {
         val id = trackId(song.videoId)
+        val cacheKey = "$id:$maxKbps"
+        val now = System.currentTimeMillis()
+        streamCache[cacheKey]?.takeIf { it.expiresAtMillis > now }?.let { return@runCatching it.value }
+        val lock = streamLocks.computeIfAbsent(cacheKey) { Mutex() }
+        lock.withLock {
+            val cached = streamCache[cacheKey]
+            if (cached != null && cached.expiresAtMillis > System.currentTimeMillis()) {
+                return@withLock cached.value
+            }
+            resolveStream(song, id, maxKbps).also { resolved ->
+                streamCache[cacheKey] = CachedStream(
+                    value = resolved,
+                    expiresAtMillis = System.currentTimeMillis() + STREAM_CACHE_TTL_MS,
+                )
+                if (streamCache.size > MAX_STREAM_CACHE_ENTRIES) {
+                    val currentTime = System.currentTimeMillis()
+                    streamCache.entries.removeIf { it.value.expiresAtMillis <= currentTime }
+                }
+            }
+        }
+    }
+
+    private suspend fun resolveStream(song: Song, id: String, maxKbps: Int): DesktopStream {
         val token = activeToken()
         val root = request(token, "/tracks/$id/download-info?can_use_streaming=true")
         val variants = root.array("result").orEmpty()
@@ -1436,4 +1471,7 @@ internal object YandexMusicApi {
     private fun trustedYandexHost(host: String): Boolean =
         host == "yandex.net" || host.endsWith(".yandex.net") ||
             host == "yandex.ru" || host.endsWith(".yandex.ru")
+
+    private const val STREAM_CACHE_TTL_MS = 10 * 60 * 1_000L
+    private const val MAX_STREAM_CACHE_ENTRIES = 128
 }
