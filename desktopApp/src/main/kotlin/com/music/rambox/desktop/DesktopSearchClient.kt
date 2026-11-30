@@ -49,6 +49,9 @@ object DesktopSearchClient {
     suspend fun waveStations(): Result<List<DesktopWaveStation>> = YandexMusicApi.waveStations()
     suspend fun stationRadio(stationId: String, queueTrackId: String? = null): Result<List<Song>> =
         YandexMusicApi.stationRadio(stationId, queueTrackId)
+    suspend fun startRadioSession(seed: String, diversity: String, language: String): Result<DesktopWaveBatch> =
+        YandexMusicApi.startRadioSession(seed, diversity, language)
+    suspend fun nextRadioSessionBatch(): Result<DesktopWaveBatch> = YandexMusicApi.nextRadioSessionBatch()
     suspend fun trackLinks(videoId: String): Result<Song> = YandexMusicApi.trackLinks(videoId)
     suspend fun library(): Result<LibraryPage> = YandexMusicApi.library()
     suspend fun syncLikedIds(firstToken: String, onIds: suspend (Set<String>) -> Unit) =
