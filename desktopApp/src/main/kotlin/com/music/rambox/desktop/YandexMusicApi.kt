@@ -309,8 +309,18 @@ internal object YandexMusicApi {
 
     private fun landingShelf(block: JsonObject): HomeShelf? {
         val title = block.string("title")?.takeIf(String::isNotBlank) ?: return null
-        val items = block.array("entities").orEmpty().mapNotNull(::landingShelfItem)
-            .distinctBy { it.videoId ?: it.browseId ?: it.title }
+        val items = block.array("entities").orEmpty().flatMap { entity ->
+            if (entity.string("type") == "play-context") {
+                // A play-context entity is a ready-made set of tracks, not a radio station.
+                entity.obj("data")?.array("tracks").orEmpty().mapNotNull { track ->
+                    track.asTrack()?.let { song ->
+                        ShelfItem(song.title, song.artist, song.thumbnailUrl, song.videoId, null)
+                    }
+                }
+            } else {
+                listOfNotNull(landingShelfItem(entity))
+            }
+        }.distinctBy { it.videoId ?: it.browseId ?: it.title }
         return if (items.isEmpty()) null else HomeShelf(title = title, items = items)
     }
 
@@ -365,23 +375,22 @@ internal object YandexMusicApi {
                     browseId = "ym:artist:$id",
                 )
             }
+            "promotion" -> {
+                val rawUrl = data.string("url").orEmpty()
+                val browseId = yandexBrowseIdFromUrl(rawUrl)
+                ShelfItem(
+                    title = data.string("title") ?: data.string("heading") ?: "Рекомендация",
+                    subtitle = data.string("subtitle").orEmpty(),
+                    thumbnailUrl = data.string("image")?.let { coverUrl(it, 600) }
+                        ?: data.coverUrl(),
+                    videoId = null,
+                    browseId = browseId,
+                )
+            }
             "chart-item" -> {
                 val trackData = data.obj("track") ?: data
                 val song = trackData.asTrack() ?: return null
                 ShelfItem(song.title, song.artist, song.thumbnailUrl, song.videoId, null)
-            }
-            "play-context" -> {
-                val id = data.obj("id") ?: return null
-                val stationType = id.string("type") ?: return null
-                val stationTag = id.string("tag") ?: return null
-                val stationId = "$stationType:$stationTag"
-                ShelfItem(
-                    title = data.string("title") ?: data.string("name") ?: stationTag,
-                    subtitle = data.string("description").orEmpty(),
-                    thumbnailUrl = data.coverUrl() ?: data.artistCover(),
-                    videoId = null,
-                    browseId = "ym:station:$stationId",
-                )
             }
             "mix-link" -> {
                 val url = data.string("url") ?: return null
@@ -1021,11 +1030,31 @@ internal object YandexMusicApi {
                 type = BrowseType.PLAYLIST
             }
             "tag" -> {
-                result = request(token, "/tags/$id").obj("result")
+                val tagResult = request(token, "/tags/$id/playlist-ids").obj("result")
                     ?: error("Яндекс не вернул эту подборку.")
-                val tag = result.obj("tag")
-                val playlists = result.array("ids").orEmpty()
-                rawTracks = playlists
+                val tag = tagResult.obj("tag") ?: JsonObject(emptyMap())
+                result = JsonObject(
+                    mapOf(
+                        "title" to JsonPrimitive(tag.string("name") ?: fallback?.title ?: "Подборка"),
+                        "ogImage" to JsonPrimitive(tag.string("ogImage").orEmpty()),
+                    ),
+                )
+                val ids = tagResult.array("ids").orEmpty().take(6)
+                resolvedTracks = coroutineScope {
+                    ids.map { playlistId ->
+                        async {
+                            val uid = playlistId.string("uid") ?: return@async emptyList()
+                            val kind = playlistId.string("kind") ?: return@async emptyList()
+                            runCatching {
+                                request(token, "/users/$uid/playlists/$kind").obj("result")
+                                    ?.array("tracks").orEmpty().mapNotNull { row ->
+                                        (row.obj("track") ?: row).asTrack()
+                                    }
+                            }.getOrDefault(emptyList())
+                        }
+                    }.awaitAll().flatten().distinctBy(Song::videoId)
+                }
+                rawTracks = emptyList()
                 type = BrowseType.PLAYLIST
             }
             else -> error("Этот тип страницы пока не поддерживается.")
@@ -1336,6 +1365,19 @@ internal object YandexMusicApi {
 
     private fun JsonObject.artistNames(): String =
         array("artists").orEmpty().mapNotNull { it.string("name") }.joinToString(", ")
+
+    private fun yandexBrowseIdFromUrl(raw: String): String? {
+        val value = raw.substringAfter("yandexmusic://", raw)
+        val segments = value.substringBefore('?').trim('/').split('/')
+        return when {
+            segments.size >= 2 && segments[0] == "album" -> "ym:album:${segments[1]}"
+            segments.size >= 2 && segments[0] == "artist" -> "ym:artist:${segments[1]}"
+            segments.size >= 4 && segments[0] == "users" && segments[2] == "playlists" ->
+                "ym:playlist:${segments[1]}:${segments[3]}"
+            segments.size >= 2 && segments[0] == "tag" -> "ym:tag:${segments[1]}"
+            else -> null
+        }
+    }
 
     private fun JsonElement?.obj(key: String): JsonObject? =
         (this as? JsonObject)?.get(key) as? JsonObject
