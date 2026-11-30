@@ -290,23 +290,48 @@ internal object YandexMusicApi {
 
     suspend fun waveStations(): Result<List<DesktopWaveStation>> = runCatching {
         val token = activeToken()
-        val root = request(token, "/rotor/wave/settings?seeds=user%3Aonyourwave")
-        val settings = root.obj("result") ?: error("Яндекс не вернул станции волны.")
-        val dynamic = settings.array("blocks").orEmpty().flatMap { block ->
-            block.array("items").orEmpty().mapNotNull { item ->
-                val id = item.obj("id") ?: return@mapNotNull null
+        val byDashboard = runCatching {
+            val dashboard = request(token, "/rotor/stations/dashboard").obj("result")
+                ?: error("Пустой дашборд радиостанций.")
+            dashboard.array("stations").orEmpty().mapNotNull { result ->
+                val station = result.obj("station") ?: return@mapNotNull null
+                val id = station.obj("id") ?: return@mapNotNull null
                 val type = id.string("type") ?: return@mapNotNull null
                 val tag = id.string("tag") ?: return@mapNotNull null
                 val stationId = "$type:$tag"
-                if (stationId == "user:onyourwave") return@mapNotNull null
                 DesktopWaveStation(
-                    title = item.string("name") ?: stationId,
-                    subtitle = item.string("description").orEmpty(),
+                    title = result.string("customName")
+                        ?: result.string("rupTitle")
+                        ?: station.string("name")
+                        ?: stationId,
+                    subtitle = result.string("rupDescription")
+                        ?: station.string("description").orEmpty(),
                     stationId = stationId,
                 )
             }
-        }
-        listOf(DesktopWaveStation("Моя волна", "Персональный поток", "user:onyourwave")) + dynamic
+        }.getOrDefault(emptyList())
+
+        val byContexts = runCatching {
+            val settings = request(token, "/rotor/wave/settings?seeds=user%3Aonyourwave").obj("result")
+                ?: error("Яндекс не вернул настройки волны.")
+            settings.array("blocks").orEmpty().flatMap { block ->
+                block.array("items").orEmpty().mapNotNull { item ->
+                    val id = item.obj("id") ?: return@mapNotNull null
+                    val type = id.string("type") ?: return@mapNotNull null
+                    val tag = id.string("tag") ?: return@mapNotNull null
+                    DesktopWaveStation(
+                        title = item.string("name") ?: "$type:$tag",
+                        subtitle = item.string("description").orEmpty(),
+                        stationId = "$type:$tag",
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+
+        val stations = (byDashboard + byContexts)
+            .filterNot { it.stationId == "user:onyourwave" }
+            .distinctBy(DesktopWaveStation::stationId)
+        listOf(DesktopWaveStation("Моя волна", "Персональный поток", "user:onyourwave")) + stations
     }
 
     suspend fun stationRadio(stationId: String, queueTrackId: String? = null): Result<List<Song>> = runCatching {
