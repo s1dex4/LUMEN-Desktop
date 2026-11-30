@@ -43,6 +43,7 @@ import javax.crypto.spec.SecretKeySpec
 
 internal data class YandexAccount(val uid: String, val name: String)
 internal data class YandexLyrics(val format: String, val lines: List<LyricLine>)
+internal data class DesktopWaveStation(val title: String, val subtitle: String, val stationId: String)
 
 /**
  * The one catalogue and audio provider used by LUMEN Desktop.
@@ -278,20 +279,49 @@ internal object YandexMusicApi {
             }
         }
 
+    /**
+     * Home is not the radio queue. Loading a station here used to request dozens of tracks
+     * before the page could render, then expose them as an ordinary shelf. Radio starts only
+     * after the listener presses Play in the dedicated My Wave screen.
+     */
     suspend fun home(): Result<HomeFeed> = runCatching {
-        val tracks = myWave().getOrThrow().take(36)
-        HomeFeed(
-            shelves = listOf(
-                HomeShelf(
-                    title = "Моя волна",
-                    subtitle = "Персональные рекомендации Яндекс Музыки",
-                    items = tracks.map { song ->
-                        ShelfItem(song.title, song.artist, song.thumbnailUrl, song.videoId, null)
-                    },
-                ),
-            ).filter { it.items.isNotEmpty() },
-            continuation = null,
-        )
+        HomeFeed(shelves = emptyList(), continuation = null)
+    }
+
+    suspend fun waveStations(): Result<List<DesktopWaveStation>> = runCatching {
+        val token = activeToken()
+        val root = request(token, "/rotor/wave/settings?seeds=user%3Aonyourwave")
+        val settings = root.obj("result") ?: error("Яндекс не вернул станции волны.")
+        val dynamic = settings.array("blocks").orEmpty().flatMap { block ->
+            block.array("items").orEmpty().mapNotNull { item ->
+                val id = item.obj("id") ?: return@mapNotNull null
+                val type = id.string("type") ?: return@mapNotNull null
+                val tag = id.string("tag") ?: return@mapNotNull null
+                val stationId = "$type:$tag"
+                if (stationId == "user:onyourwave") return@mapNotNull null
+                DesktopWaveStation(
+                    title = item.string("name") ?: stationId,
+                    subtitle = item.string("description").orEmpty(),
+                    stationId = stationId,
+                )
+            }
+        }
+        listOf(DesktopWaveStation("Моя волна", "Персональный поток", "user:onyourwave")) + dynamic
+    }
+
+    suspend fun stationRadio(stationId: String, queueTrackId: String? = null): Result<List<Song>> = runCatching {
+        require(stationId.matches(Regex("[a-zA-Z]+:[a-zA-Z0-9_-]+"))) { "Некорректная станция Яндекс Музыки." }
+        val token = activeToken()
+        val params = buildString {
+            append("settings2=true")
+            queueTrackId?.let { append("&queue=").append(enc(trackId(it))) }
+        }
+        val root = request(token, "/rotor/station/$stationId/tracks?$params")
+        val result = root.obj("result") ?: error("Яндекс не вернул треки станции.")
+        rotorBatchId = result.string("batchId")
+        result.array("sequence").orEmpty().mapNotNull { item ->
+            (item.obj("track") ?: item).asTrack()
+        }
     }
 
     suspend fun moreHome(@Suppress("UNUSED_PARAMETER") token: String): Result<HomeFeed> =
