@@ -44,6 +44,7 @@ import javax.crypto.spec.SecretKeySpec
 internal data class YandexAccount(val uid: String, val name: String)
 internal data class YandexLyrics(val format: String, val lines: List<LyricLine>)
 internal data class DesktopWaveStation(val title: String, val subtitle: String, val stationId: String)
+internal data class DesktopWaveBatch(val tracks: List<Song>, val batchId: String?)
 
 /**
  * The one catalogue and audio provider used by LUMEN Desktop.
@@ -73,6 +74,9 @@ internal object YandexMusicApi {
     val account: StateFlow<YandexAccount?> = _account.asStateFlow()
     val isConnected: Boolean get() = _account.value != null
     private var rotorBatchId: String? = null
+    private var rotorSessionId: String? = null
+    private var rotorSessionBatchId: String? = null
+    private val rotorSessionPlayedIds = ArrayList<String>()
 
     suspend fun restore() {
         val token = readToken() ?: run {
@@ -112,6 +116,9 @@ internal object YandexMusicApi {
         clearToken()
         _account.value = null
         rotorBatchId = null
+        rotorSessionId = null
+        rotorSessionBatchId = null
+        rotorSessionPlayedIds.clear()
         exploreShelvesCache.clear()
         DesktopTrackLog.log("Yandex Music disconnected")
     }
@@ -347,6 +354,97 @@ internal object YandexMusicApi {
         result.array("sequence").orEmpty().mapNotNull { item ->
             (item.obj("track") ?: item).asTrack()
         }
+    }
+
+    /**
+     * Create a modern Rotor session. Yandex returns a session id and its first batch;
+     * subsequent batches and feedback are tied to that id.
+     */
+    suspend fun startRadioSession(
+        seed: String,
+        diversity: String,
+        language: String,
+    ): Result<DesktopWaveBatch> = runCatching {
+        require(seed.matches(Regex("[a-zA-Z]+:[a-zA-Z0-9_-]+"))) { "Некорректная станция Яндекс Музыки." }
+        require(diversity in setOf("default", "favorite", "popular", "discover"))
+        require(language in setOf("any", "russian", "not-russian"))
+        val seeds = buildList {
+            add(seed)
+            if (diversity != "default") add("settingDiversity:$diversity")
+            if (language != "any") add("settingLanguage:$language")
+        }
+        val seedJson = seeds.joinToString(prefix = "[", postfix = "]") { quoted(it) }
+        val payload = "{\"seeds\":$seedJson,\"includeTracksInResponse\":true}"
+        val root = request(activeToken(), "/rotor/session/new", "POST", payload)
+        val result = root.obj("result") ?: error("Яндекс не вернул радиосессию.")
+        rotorSessionId = result.string("radioSessionId")
+            ?: error("Яндекс не вернул ID радиосессии.")
+        rotorSessionBatchId = result.string("batchId")
+        rotorSessionPlayedIds.clear()
+        rotorBatchId = rotorSessionBatchId
+        val tracks = result.array("sequence").orEmpty()
+            .mapNotNull { item -> (item.obj("track") ?: item).asTrack() }
+            .distinctBy(Song::videoId)
+        if (tracks.isEmpty()) error("Яндекс создал волну, но не вернул первую партию треков.")
+        DesktopWaveBatch(tracks, rotorSessionBatchId)
+    }
+
+    /** Fetch the next session batch using the IDs already played in this session. */
+    suspend fun nextRadioSessionBatch(): Result<DesktopWaveBatch> = runCatching {
+        val sessionId = rotorSessionId ?: error("Радиосессия ещё не запущена.")
+        val queueJson = rotorSessionPlayedIds.distinct().joinToString(prefix = "[", postfix = "]") { id ->
+            quoted(id)
+        }
+        val root = request(
+            activeToken(),
+            "/rotor/session/${enc(sessionId)}/tracks",
+            "POST",
+            "{\"queue\":$queueJson}",
+        )
+        val result = root.obj("result") ?: error("Яндекс не вернул продолжение волны.")
+        if (result.boolean("unknownSession") == true) {
+            rotorSessionId = null
+            error("Сессия волны завершилась. Запусти её снова.")
+        }
+        rotorSessionBatchId = result.string("batchId")
+        rotorBatchId = rotorSessionBatchId
+        val tracks = result.array("sequence").orEmpty()
+            .mapNotNull { item -> (item.obj("track") ?: item).asTrack() }
+            .distinctBy(Song::videoId)
+        DesktopWaveBatch(tracks, rotorSessionBatchId)
+    }
+
+    /**
+     * Send listening feedback to the active session. Finished/skipped tracks are
+     * also remembered for the next batch so Yandex does not repeat them.
+     */
+    suspend fun sendRadioSessionFeedback(
+        event: String,
+        song: Song? = null,
+        totalPlayedSeconds: Int? = null,
+    ) {
+        val allowed = setOf("radioStarted", "trackStarted", "trackFinished", "skip")
+        if (event !in allowed) return
+        val sessionId = rotorSessionId ?: return
+        runCatching {
+            val token = activeToken()
+            val timestamp = quoted(java.time.Instant.now().toString())
+            val fields = mutableListOf(
+                "\"type\":${quoted(event)}",
+                "\"timestamp\":$timestamp",
+            )
+            song?.let { fields += "\"trackId\":${quoted(trackId(it.videoId))}" }
+            totalPlayedSeconds?.let { fields += "\"totalPlayedSeconds\":${it.coerceAtLeast(0)}" }
+            val batch = rotorSessionBatchId?.let { ",\"batchId\":${quoted(it)}" }.orEmpty()
+            val payload = "{\"event\":{${fields.joinToString(",")}}$batch}"
+            request(token, "/rotor/session/${enc(sessionId)}/feedback", "POST", payload)
+            if (event == "trackFinished" || event == "skip") {
+                song?.let { played ->
+                    val id = trackId(played.videoId)
+                    if (id !in rotorSessionPlayedIds) rotorSessionPlayedIds += id
+                }
+            }
+        }.onFailure { DesktopTrackLog.log("Yandex radio session feedback failed: ${it.message}") }
     }
 
     suspend fun moreHome(@Suppress("UNUSED_PARAMETER") token: String): Result<HomeFeed> =
