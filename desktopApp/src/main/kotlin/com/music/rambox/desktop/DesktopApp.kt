@@ -1851,6 +1851,15 @@ fun LumenDesktopApp() {
             ?.takeIf { repeatMode != DesktopRepeatMode.ONE }
             ?.let { liveQueue.followingFor(it.videoId, repeatAll = repeatMode == DesktopRepeatMode.ALL) }
         playbackEngine.prepareNext(next)
+        // Warm the next Yandex stream manifest while the current track is playing.
+        // This does not start audio or alter the queue; when Next is pressed (or the
+        // track ends), stream resolution can reuse the cached signed URL.
+        if (next?.videoId?.startsWith("ym:") == true) {
+            val maxKbps = DesktopSourceRegistry.ceiling(audioQuality).maxKbps
+            scope.launch {
+                YandexMusicApi.prefetchStream(next, maxKbps)
+            }
+        }
     }
     // Topped up on every track change, the way Android does it, rather than only once the queue has
     // run dry.
