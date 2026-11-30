@@ -1981,16 +1981,39 @@ fun LumenDesktopApp() {
     LaunchedEffect(playback.song?.videoId, playback.isPlaying, playback.durationMs, playbackSpeed) {
         DesktopDiscordRpc.onPlaybackStateChanged(playback, playbackSpeed)
     }
+    LaunchedEffect(destination, yandexSignedIn) {
+        if (destination != DesktopDestination.LISTEN_NOW || !yandexSignedIn) return@LaunchedEffect
+        waveStationLoading = true
+        DesktopSearchClient.waveStations().onSuccess { stations ->
+            if (stations.isNotEmpty()) waveStations = stations
+        }.onFailure {
+            DesktopTrackLog.log("Yandex wave stations failed: ${it.message}")
+        }
+        waveStationLoading = false
+    }
+    LaunchedEffect(playback.song?.videoId, playback.isPlaying, liveQueue.upcoming.size) {
+        if (playback.isPlaying && playback.song?.radioName != null) topUpMyWave()
+    }
     // История Яндекс Музыки, which is what the home feed is built out of.
     DisposableEffect(playback.song?.videoId) {
+        val endingSong = playback.song
         val previous = playbackEngine.state.value.positionMs / 1_000
-        onDispose { DesktopPlaybackTracker.onTrackChanged(previous) }
+        onDispose {
+            DesktopPlaybackTracker.onTrackChanged(previous)
+            if (endingSong?.radioName != null) {
+                val duration = endingSong.durationText?.let(::durationSecondsForDesktop)
+                val event = if (duration != null && previous >= duration - 2) "trackFinished" else "skip"
+                scope.launch { YandexMusicApi.sendRadioFeedback(event, endingSong, previous) }
+            }
+        }
     }
     LaunchedEffect(playback.song?.videoId, playback.isPlaying) {
         val songId = playback.song?.videoId ?: return@LaunchedEffect
         if (!playback.isPlaying) return@LaunchedEffect
         DesktopPlaybackTracker.onPlaying(songId)
-        if (songId.startsWith("ym:")) YandexMusicApi.sendRadioFeedback("trackStarted", playback.song)
+        if (songId.startsWith("ym:") && playback.song?.radioName != null) {
+            YandexMusicApi.sendRadioFeedback("trackStarted", playback.song)
+        }
         while (currentCoroutineContext().isActive) {
             delay(HISTORY_SAMPLE_MS)
             val snapshot = playbackEngine.state.value
@@ -2413,6 +2436,10 @@ fun LumenDesktopApp() {
      */
     fun publishHomeShelves(shelves: List<HomeShelf>, prepend: Boolean = false) {
         val existing = (homeState as? UiState.Success)?.data.orEmpty()
+        if (shelves.isEmpty()) {
+            if (homeState !is UiState.Success) homeState = UiState.Success(existing)
+            return
+        }
         if (prepend) {
             val replacing = shelves.map { it.title.lowercase() }.toSet()
             homeSeenTitles.addAll(replacing)
@@ -2789,6 +2816,19 @@ fun LumenDesktopApp() {
             onSuccess = { page ->
                 // The continuation is a job to run, not page state — it is consumed below.
                 libraryState = UiState.Success(page.copy(likedContinuation = null))
+                if (page.likedSongs.isNotEmpty()) {
+                    publishHomeShelves(
+                        listOf(
+                            HomeShelf(
+                                title = "Мне нравится",
+                                subtitle = "${page.likedSongs.size} треков из твоей коллекции",
+                                items = page.likedSongs.take(36).map { song ->
+                                    ShelfItem(song.title, song.artist, song.thumbnailUrl, song.videoId, null)
+                                },
+                            ),
+                        ),
+                    )
+                }
                 DesktopTrackLog.log(
                     "library: ${page.likedSongs.size} liked, ${page.librarySongs.size} added, " +
                         "shelves ${page.shelves.joinToString { "${it.title}=${it.items.size}" }}",
