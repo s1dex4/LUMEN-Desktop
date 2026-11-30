@@ -560,7 +560,7 @@ fun LumenDesktopApp() {
     var waveTopUpLoading by remember { mutableStateOf(false) }
     var waveLastRequestedTail by remember { mutableStateOf<String?>(null) }
     var waveMoodEnergy by remember { mutableStateOf(persistence.string("my_wave_mood_energy", "active")) }
-    var waveDiversity by remember { mutableStateOf(persistence.string("my_wave_diversity", "default")) }
+    var waveDiversity by remember { mutableStateOf(persistence.string("my_wave_diversity", "favorite")) }
     var waveLanguage by remember { mutableStateOf(persistence.string("my_wave_language", "any")) }
     var selectedWaveStationId by remember { mutableStateOf("user:onyourwave") }
     // The home feed is paged: `FEmusic_home` answers with a couple of shelves and a token, and
@@ -3946,6 +3946,7 @@ fun LumenDesktopApp() {
                                 diversity = waveDiversity,
                                 language = waveLanguage,
                                 shelves = (homeState as? UiState.Success)?.data.orEmpty(),
+                                likedIds = likedIds,
                                 onPlay = { startWaveStation(selectedWaveStation) },
                                 onSelectStation = { selectedWaveStationId = it },
                                 onSignIn = { overlays.yandexToken = true },
@@ -3970,6 +3971,10 @@ fun LumenDesktopApp() {
                                     }
                                 },
                                 onItemClick = { item, shelfTitle -> openShelfItem(item, shelfTitle) },
+                                onUpcomingClick = { song ->
+                                    liveQueue.songs.indexOfFirst { it.videoId == song.videoId }
+                                        .takeIf { it >= 0 }?.let(::playQueueIndex)
+                                },
                             )
                         }
                         destination == DesktopDestination.EXPLORE && selectedMoodGenre != null -> Column(Modifier.fillMaxSize()) {
@@ -7153,6 +7158,7 @@ private fun DesktopMyWavePage(
     diversity: String,
     language: String,
     shelves: List<HomeShelf>,
+    likedIds: Set<String>,
     onPlay: () -> Unit,
     onSelectStation: (String) -> Unit,
     onSignIn: () -> Unit,
@@ -7161,6 +7167,7 @@ private fun DesktopMyWavePage(
     onLanguageChange: (String) -> Unit,
     onSaveSettings: () -> Unit,
     onItemClick: (ShelfItem, String?) -> Unit,
+    onUpcomingClick: (Song) -> Unit,
 ) {
     val moods = listOf("active" to "Бодрое", "fun" to "Весёлое", "calm" to "Спокойное", "sad" to "Грустное", "all" to "Любое")
     val characters = listOf("favorite" to "Любимое", "discover" to "Незнакомое", "popular" to "Популярное", "default" to "Любое")
@@ -7297,7 +7304,7 @@ private fun DesktopMyWavePage(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFF35C978)))
                 Spacer(Modifier.width(7.dp))
-                Text("Настройки Яндекс Музыки", color = Color(0xFF35C978), style = MaterialTheme.typography.labelSmall)
+                Text("Параметры станции", color = DesktopSecondary, style = MaterialTheme.typography.labelSmall)
             }
         }
         Row(
@@ -7406,7 +7413,7 @@ private fun DesktopMyWavePage(
                     Text(if (upcoming.size <= 6) "Загружаем продолжение по мере прослушивания" else "", color = DesktopSecondary, style = MaterialTheme.typography.labelSmall)
                 }
                 upcoming.forEachIndexed { index, song ->
-                    DesktopSongRow(song, song.videoId.startsWith("ym:") && song.videoId in emptySet<String>(), onClick = {}, onToggleLike = null, number = index + 1)
+                    DesktopSongRow(song, song.videoId in likedIds, onClick = onUpcomingClick, onToggleLike = null, number = index + 1)
                 }
             }
         }
