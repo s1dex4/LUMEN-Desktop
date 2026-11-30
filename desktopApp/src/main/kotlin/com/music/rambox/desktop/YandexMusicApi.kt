@@ -1188,7 +1188,7 @@ internal object YandexMusicApi {
             .joinToString("") { "%02x".format(it) }
         val url = "https://$host/get-mp3/$signature/$timestamp$path"
         DesktopTrackLog.log("Yandex Music resolved '${song.title}' (${variant.string("codec") ?: "audio"})")
-        DesktopStream(
+        return DesktopStream(
             url = url,
             format = DesktopStreamFormat(
                 codec = variant.string("codec") ?: "mp3",
