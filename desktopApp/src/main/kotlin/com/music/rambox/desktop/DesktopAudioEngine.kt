@@ -475,6 +475,7 @@ class DesktopPlaybackEngine(
         }
         nextResolveJob?.cancel()
         clearUpcoming()
+        if (song == null) return
         if (song == null || transitionSecondsFor(song) == 0) return
         nextSong = song
         // A download plays from its file, here as in [loadInternal] — never from whichever source

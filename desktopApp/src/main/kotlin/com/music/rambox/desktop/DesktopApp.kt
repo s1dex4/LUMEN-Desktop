@@ -550,6 +550,19 @@ fun LumenDesktopApp() {
     var searchLoading by remember { mutableStateOf(false) }
     var searchError by remember { mutableStateOf<String?>(null) }
     var homeState by remember { mutableStateOf<UiState<List<HomeShelf>>>(UiState.Loading) }
+    var waveStations by remember {
+        mutableStateOf(listOf(DesktopWaveStation("Моя волна", "Персональный поток", "user:onyourwave")))
+    }
+    var waveStationLoading by remember { mutableStateOf(false) }
+    var waveStarting by remember { mutableStateOf(false) }
+    var activeWaveStationId by remember { mutableStateOf<String?>(null) }
+    var activeWaveTitle by remember { mutableStateOf<String?>(null) }
+    var waveTopUpLoading by remember { mutableStateOf(false) }
+    var waveLastRequestedTail by remember { mutableStateOf<String?>(null) }
+    var waveMoodEnergy by remember { mutableStateOf(persistence.string("my_wave_mood_energy", "active")) }
+    var waveDiversity by remember { mutableStateOf(persistence.string("my_wave_diversity", "favorite")) }
+    var waveLanguage by remember { mutableStateOf(persistence.string("my_wave_language", "any")) }
+    var selectedWaveStationId by remember { mutableStateOf("user:onyourwave") }
     // The home feed is paged: `FEmusic_home` answers with a couple of shelves and a token, and
     // everything else arrives by following it.
     var homeContinuation by remember { mutableStateOf<String?>(null) }
@@ -866,6 +879,92 @@ fun LumenDesktopApp() {
         playCurrent(startPlaying)
     }
 
+    /** Starts a Yandex radio session for the selected My Wave or genre station. */
+    fun startWaveStation(station: DesktopWaveStation) {
+        if (partyTrackChangeBlocked()) return
+        scope.launch {
+            waveStarting = true
+            val stationSettingsKey = "my_wave_settings_saved_${station.stationId}"
+            if (!persistence.boolean(stationSettingsKey, false)) {
+                YandexMusicApi.setMyWaveSettings(
+                    station.stationId,
+                    waveMoodEnergy,
+                    waveDiversity,
+                    waveLanguage,
+                ).onSuccess {
+                    persistence.saveBoolean(stationSettingsKey, true)
+                }.onFailure {
+                    DesktopTrackLog.log("Yandex station settings could not be synced: ${it.message}")
+                }
+            }
+            DesktopSearchClient.startRadioSession(
+                seed = station.stationId,
+                diversity = waveDiversity,
+                language = waveLanguage,
+            ).fold(
+                onSuccess = { batch ->
+                    val tagged = batch.tracks
+                        .distinctBy(Song::videoId)
+                        .map { it.copy(radioName = station.title) }
+                    if (tagged.isEmpty()) {
+                        DesktopPlayerHost.showMessage("Яндекс пока не вернул треки для станции «${station.title}».")
+                        return@fold
+                    }
+                    activeWaveStationId = station.stationId
+                    activeWaveTitle = station.title
+                    waveLastRequestedTail = null
+                    YandexMusicApi.sendRadioSessionFeedback("radioStarted")
+                    val stationQueue = tagged.mapIndexed { index, song ->
+                        song.asQueueEntry(if (index == 0) QueueTier.CONTEXT else QueueTier.AUTOPLAY)
+                    }
+                    liveQueue = if (shuffle) {
+                        DesktopQueue.shuffledStartingAt(stationQueue, 0)
+                    } else {
+                        DesktopQueue.startingAt(stationQueue, 0)
+                    }
+                    preShuffleOrder = if (shuffle) stationQueue.map(DesktopQueue::orderKey) else emptyList()
+                    playCurrent()
+                },
+                onFailure = {
+                    DesktopPlayerHost.showMessage("Не удалось запустить «${station.title}»: ${it.message}")
+                },
+            )
+            waveStarting = false
+        }
+    }
+
+    /** Fetch the next Rotor session batch before the station queue runs dry. */
+    fun topUpMyWave() {
+        val stationId = activeWaveStationId ?: return
+        val title = activeWaveTitle ?: return
+        val cursor = liveQueue.current?.videoId ?: return
+        if (waveTopUpLoading || liveQueue.upcoming.count { it.radioName == title } > 6) return
+        if (waveLastRequestedTail == cursor) return
+        waveLastRequestedTail = cursor
+        waveTopUpLoading = true
+        scope.launch {
+            DesktopSearchClient.nextRadioSessionBatch().fold(
+                onSuccess = { batch ->
+                    val known = liveQueue.songs.mapTo(HashSet(), Song::videoId)
+                    val more = batch.tracks
+                        .filterNot { it.videoId in known }
+                        .map { it.copy(radioName = title).asQueueEntry(QueueTier.AUTOPLAY) }
+                    if (more.isNotEmpty()) {
+                        liveQueue = liveQueue.append(more)
+                        saveQueue()
+                    } else {
+                        DesktopTrackLog.log("Yandex Rotor session returned no new tracks for $stationId")
+                    }
+                },
+                onFailure = {
+                    waveLastRequestedTail = null
+                    DesktopTrackLog.log("Yandex Rotor session continuation failed: ${it.message}")
+                },
+            )
+            waveTopUpLoading = false
+        }
+    }
+
     /** Opens the Spotify sign-in window for an `sp_dc`, or closes the one already open. */
     fun signInToSpotify() {
         spotifySignInJob?.let {
@@ -954,6 +1053,34 @@ fun LumenDesktopApp() {
         }
         persistence.saveLikedIds(likedIds)
         persistence.saveDislikedIds(dislikedIds)
+
+        // Keep the Library's Liked Music collection in sync immediately, instead of
+        // waiting for the next full account refresh after every like/unlike action.
+        val currentLibrary = (libraryState as? UiState.Success)?.data
+        if (currentLibrary != null) {
+            val updatedLikedSongs = if (status == LikeStatus.LIKE) {
+                listOf(song) + currentLibrary.likedSongs.filterNot { it.videoId == song.videoId }
+            } else {
+                currentLibrary.likedSongs.filterNot { it.videoId == song.videoId }
+            }
+            val oldCollection = currentLibrary.shelves.firstOrNull { it.title == "Коллекция" }
+            val oldLikesCard = oldCollection?.items?.firstOrNull()
+            val uid = YandexMusicApi.account.value?.uid
+            val likesCard = ShelfItem(
+                title = "Мне нравится",
+                subtitle = "${updatedLikedSongs.size} треков",
+                thumbnailUrl = updatedLikedSongs.firstOrNull()?.thumbnailUrl,
+                videoId = null,
+                browseId = oldLikesCard?.browseId ?: uid?.let { "ym:likes:$it" },
+            )
+            val updatedCollection = HomeShelf("Коллекция", listOf(likesCard))
+            val updatedShelves = currentLibrary.shelves
+                .filterNot { it.title == "Коллекция" }
+                .let { listOf(updatedCollection) + it }
+            libraryState = UiState.Success(
+                currentLibrary.copy(likedSongs = updatedLikedSongs, shelves = updatedShelves),
+            )
+        }
         scope.launch {
             DesktopSearchClient.rate(song.videoId, status)
                 .onFailure { DesktopTrackLog.log("Yandex rating ${song.videoId} failed: ${it.message}") }
@@ -1002,31 +1129,38 @@ fun LumenDesktopApp() {
     /** Puts a track at the end of what the listener queued — not the end of the queue. */
     fun addToQueue(song: Song) = enqueue(song, next = false)
 
-    /** Starts Yandex Music's real My Wave station around a selected track. */
+    /** Starts a Yandex Rotor session seeded by the selected track. */
     fun startRadio(song: Song) {
         if (partyTrackChangeBlocked()) return
         val seed = canonicalSong(song).copy(radioName = song.title)
         scope.launch {
-            val recommendations = DesktopSearchClient.radio(seed.videoId).getOrElse { failure ->
-                DesktopTrackLog.log("Yandex My Wave failed: ${failure.message}")
-                return@launch
-            }
-            val related = recommendations
-                .filterNot { it.videoId == seed.videoId }
-                .take(INITIAL_RADIO_TRACKS)
-                .map { it.copy(radioName = song.title) }
-            if (related.isEmpty() || partyTrackChangeBlocked()) {
-                DesktopTrackLog.log("Yandex My Wave returned no recommendations for '${song.title}'")
-                return@launch
-            }
-            YandexMusicApi.sendRadioFeedback("radioStarted", seed)
-            YandexMusicApi.sendRadioFeedback("trackStarted", related.firstOrNull())
-            val station = listOf(seed.asQueueEntry(QueueTier.CONTEXT)) +
-                related.map { it.asQueueEntry(QueueTier.AUTOPLAY) }
-            liveQueue = if (shuffle) DesktopQueue.shuffledStartingAt(station, 0) else DesktopQueue(station, 0)
-            preShuffleOrder = if (shuffle) station.map(DesktopQueue::orderKey) else emptyList()
-            playCurrent()
-            DesktopTrackLog.log("Yandex My Wave started around '${song.title}' with ${related.size} tracks")
+            waveStarting = true
+            DesktopSearchClient.startRadioSession(
+                seed = "track:${seed.videoId.removePrefix("ym:")}",
+                diversity = waveDiversity,
+                language = waveLanguage,
+            ).fold(
+                onSuccess = { batch ->
+                    val related = batch.tracks
+                        .filterNot { it.videoId == seed.videoId }
+                        .map { it.copy(radioName = song.title) }
+                    activeWaveStationId = "track:${seed.videoId.removePrefix("ym:")}"
+                    activeWaveTitle = song.title
+                    waveLastRequestedTail = null
+                    YandexMusicApi.sendRadioSessionFeedback("radioStarted")
+                    val station = listOf(seed.asQueueEntry(QueueTier.CONTEXT)) +
+                        related.map { it.asQueueEntry(QueueTier.AUTOPLAY) }
+                    liveQueue = if (shuffle) DesktopQueue.shuffledStartingAt(station, 0) else DesktopQueue(station, 0)
+                    preShuffleOrder = if (shuffle) station.map(DesktopQueue::orderKey) else emptyList()
+                    playCurrent()
+                    DesktopTrackLog.log("Yandex Rotor session started around '${song.title}' with ${related.size} recommendations")
+                },
+                onFailure = {
+                    DesktopPlayerHost.showMessage("Не удалось запустить радио по треку: ${it.message}")
+                    DesktopTrackLog.log("Yandex track radio failed: ${it.message}")
+                },
+            )
+            waveStarting = false
         }
     }
 
@@ -1717,6 +1851,15 @@ fun LumenDesktopApp() {
             ?.takeIf { repeatMode != DesktopRepeatMode.ONE }
             ?.let { liveQueue.followingFor(it.videoId, repeatAll = repeatMode == DesktopRepeatMode.ALL) }
         playbackEngine.prepareNext(next)
+        // Warm the next Yandex stream manifest while the current track is playing.
+        // This does not start audio or alter the queue; when Next is pressed (or the
+        // track ends), stream resolution can reuse the cached signed URL.
+        if (next?.videoId?.startsWith("ym:") == true) {
+            val maxKbps = audioQuality.maxKbps
+            scope.launch {
+                YandexMusicApi.prefetchStream(next, maxKbps)
+            }
+        }
     }
     // Topped up on every track change, the way Android does it, rather than only once the queue has
     // run dry.
@@ -1899,16 +2042,45 @@ fun LumenDesktopApp() {
     LaunchedEffect(playback.song?.videoId, playback.isPlaying, playback.durationMs, playbackSpeed) {
         DesktopDiscordRpc.onPlaybackStateChanged(playback, playbackSpeed)
     }
+    LaunchedEffect(destination, yandexSignedIn) {
+        if (destination != DesktopDestination.LISTEN_NOW || !yandexSignedIn) return@LaunchedEffect
+        waveStationLoading = true
+        DesktopSearchClient.waveStations().onSuccess { stations ->
+            if (stations.isNotEmpty()) waveStations = stations
+        }.onFailure {
+            DesktopTrackLog.log("Yandex wave stations failed: ${it.message}")
+        }
+        waveStationLoading = false
+    }
+    LaunchedEffect(playback.song?.videoId, playback.isPlaying, liveQueue.upcoming.size) {
+        if (playback.isPlaying && playback.song?.radioName != null) topUpMyWave()
+    }
     // История Яндекс Музыки, which is what the home feed is built out of.
     DisposableEffect(playback.song?.videoId) {
+        val endingSong = playback.song
+        val durationSeconds = (playback.durationMs / 1_000).takeIf { it > 0L }
         val previous = playbackEngine.state.value.positionMs / 1_000
-        onDispose { DesktopPlaybackTracker.onTrackChanged(previous) }
+        onDispose {
+            DesktopPlaybackTracker.onTrackChanged(previous)
+            if (endingSong?.radioName != null) {
+                val event = if (durationSeconds != null && previous >= durationSeconds - 2) "trackFinished" else "skip"
+                scope.launch {
+                    YandexMusicApi.sendRadioSessionFeedback(
+                        event,
+                        endingSong,
+                        previous.coerceAtLeast(0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                    )
+                }
+            }
+        }
     }
     LaunchedEffect(playback.song?.videoId, playback.isPlaying) {
         val songId = playback.song?.videoId ?: return@LaunchedEffect
         if (!playback.isPlaying) return@LaunchedEffect
         DesktopPlaybackTracker.onPlaying(songId)
-        if (songId.startsWith("ym:")) YandexMusicApi.sendRadioFeedback("trackStarted", playback.song)
+        if (songId.startsWith("ym:") && playback.song?.radioName != null) {
+            YandexMusicApi.sendRadioSessionFeedback("trackStarted", playback.song)
+        }
         while (currentCoroutineContext().isActive) {
             delay(HISTORY_SAMPLE_MS)
             val snapshot = playbackEngine.state.value
@@ -2053,9 +2225,21 @@ fun LumenDesktopApp() {
         val browseId = item.browseId
         when {
             videoId != null -> {
-                val source = shelfTitle?.let { DesktopQueueSource(it, PlaybackSourceType.HOME) }
-                playSong(item.toSong(), source = source)
+                val song = item.toSong()
+                if (shelfTitle == "Радио по трекам") {
+                    startRadio(song)
+                } else {
+                    val source = shelfTitle?.let { DesktopQueueSource(it, PlaybackSourceType.HOME) }
+                    playSong(song, source = source)
+                }
             }
+            browseId?.startsWith("ym:station:") == true -> startWaveStation(
+                DesktopWaveStation(
+                    title = item.title,
+                    subtitle = item.subtitle,
+                    stationId = browseId.removePrefix("ym:station:"),
+                ),
+            )
             // An artist is a page of its own, not a list of tracks with a photograph on top.
             browseTypeOf(browseId.orEmpty()) == BrowseType.ARTIST ->
                 openArtist(browseId!!, item.title)
@@ -2326,6 +2510,10 @@ fun LumenDesktopApp() {
      */
     fun publishHomeShelves(shelves: List<HomeShelf>, prepend: Boolean = false) {
         val existing = (homeState as? UiState.Success)?.data.orEmpty()
+        if (shelves.isEmpty()) {
+            if (homeState !is UiState.Success) homeState = UiState.Success(existing)
+            return
+        }
         if (prepend) {
             val replacing = shelves.map { it.title.lowercase() }.toSet()
             homeSeenTitles.addAll(replacing)
@@ -3799,24 +3987,64 @@ fun LumenDesktopApp() {
                             downloadInProgress = downloadInProgress,
                             contentPadding = contentPadding,
                         )
-                        destination == DesktopDestination.LISTEN_NOW -> HomeScreen(
-                            state = homeState,
-                            listState = homeListState,
-                            onItemClick = { item, shelfTitle -> openShelfItem(item, shelfTitle) },
-                            onRetry = ::loadHome,
-                            refreshing = false,
-                            onRefresh = ::loadHome,
-                            pullState = rememberPullToRefreshState(),
-                            contentPadding = sharedPagePadding,
-                            title = null,
-                            signedIn = yandexSignedIn,
-                            onSignIn = { overlays.yandexToken = true },
-                            onItemLongPress = { item -> if (item.videoId != null) openMenu(item.toSong()) },
-                            onLoadMore = ::loadMoreHome,
-                            loadingMore = homeLoadingMore,
-                            recentlyPlayedLoading = homeRecentsLoading,
-                            leadHero = false,
-                        )
+                        destination == DesktopDestination.LISTEN_NOW -> {
+                            val selectedWaveStation = waveStations.firstOrNull { it.stationId == selectedWaveStationId }
+                                ?: waveStations.first()
+                            val currentWaveSong = playback.song?.takeIf {
+                                activeWaveStationId != null && it.radioName == activeWaveTitle
+                            }
+                            DesktopMyWavePage(
+                                signedIn = yandexSignedIn,
+                                starting = waveStarting,
+                                stationsLoading = waveStationLoading,
+                                stations = waveStations,
+                                selectedStationId = selectedWaveStation.stationId,
+                                currentSong = currentWaveSong,
+                                isPlaying = playback.isPlaying,
+                                upcoming = liveQueue.upcoming.filter { it.radioName == activeWaveTitle }.take(6),
+                                moodEnergy = waveMoodEnergy,
+                                diversity = waveDiversity,
+                                language = waveLanguage,
+                                shelves = (homeState as? UiState.Success)?.data.orEmpty(),
+                                likedIds = likedIds,
+                                onPlay = { startWaveStation(selectedWaveStation) },
+                                onSelectStation = { selectedWaveStationId = it },
+                                onSignIn = { overlays.yandexToken = true },
+                                onMoodChange = { waveMoodEnergy = it },
+                                onDiversityChange = { waveDiversity = it },
+                                onLanguageChange = { waveLanguage = it },
+                                onSaveSettings = {
+                                    scope.launch {
+                                        YandexMusicApi.setMyWaveSettings(
+                                            selectedWaveStation.stationId,
+                                            waveMoodEnergy,
+                                            waveDiversity,
+                                            waveLanguage,
+                                        ).onSuccess {
+                                            persistence.saveString("my_wave_mood_energy", waveMoodEnergy)
+                                            persistence.saveString("my_wave_diversity", waveDiversity)
+                                            persistence.saveString("my_wave_language", waveLanguage)
+                                            persistence.saveBoolean(
+                                                "my_wave_settings_saved_${selectedWaveStation.stationId}",
+                                                true,
+                                            )
+                                            DesktopPlayerHost.showMessage("Настройки волны синхронизированы")
+                                            if (activeWaveStationId == selectedWaveStation.stationId) {
+                                                startWaveStation(selectedWaveStation)
+                                            }
+                                        }
+                                            .onFailure {
+                                                DesktopPlayerHost.showMessage("Не удалось сохранить настройки: ${it.message}")
+                                            }
+                                    }
+                                },
+                                onItemClick = { item, shelfTitle -> openShelfItem(item, shelfTitle) },
+                                onUpcomingClick = { song ->
+                                    liveQueue.songs.indexOfFirst { it.videoId == song.videoId }
+                                        .takeIf { it >= 0 }?.let(::playQueueIndex)
+                                },
+                            )
+                        }
                         destination == DesktopDestination.EXPLORE && selectedMoodGenre != null -> Column(Modifier.fillMaxSize()) {
                             MoodGenrePlaylistsScreen(
                                 title = selectedMoodGenre!!.title,
@@ -6981,6 +7209,439 @@ private fun TrackAnalysisState.label(): String = when (this) {
     TrackAnalysisState.ANALYSING -> "analysing…"
     TrackAnalysisState.WAITING -> "waiting"
     TrackAnalysisState.FAILED -> "failed"
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DesktopMyWavePage(
+    signedIn: Boolean,
+    starting: Boolean,
+    stationsLoading: Boolean,
+    stations: List<DesktopWaveStation>,
+    selectedStationId: String,
+    currentSong: Song?,
+    isPlaying: Boolean,
+    upcoming: List<Song>,
+    moodEnergy: String,
+    diversity: String,
+    language: String,
+    shelves: List<HomeShelf>,
+    likedIds: Set<String>,
+    onPlay: () -> Unit,
+    onSelectStation: (String) -> Unit,
+    onSignIn: () -> Unit,
+    onMoodChange: (String) -> Unit,
+    onDiversityChange: (String) -> Unit,
+    onLanguageChange: (String) -> Unit,
+    onSaveSettings: () -> Unit,
+    onItemClick: (ShelfItem, String?) -> Unit,
+    onUpcomingClick: (Song) -> Unit,
+) {
+    var selectedHomeTab by remember { mutableStateOf("popular") }
+    val moods = listOf("active" to "Бодрое", "fun" to "Весёлое", "calm" to "Спокойное", "sad" to "Грустное", "all" to "Любое")
+    val characters = listOf("favorite" to "Любимое", "discover" to "Незнакомое", "popular" to "Популярное", "default" to "Любое")
+    val languages = listOf("russian" to "Русский", "not-russian" to "Иностранный", "any" to "Любой")
+    val selectedMoodLabel = moods.firstOrNull { it.first == moodEnergy }?.second ?: "Любое"
+    val selectedCharacterLabel = characters.firstOrNull { it.first == diversity }?.second ?: "Любое"
+    val selectedLanguageLabel = languages.firstOrNull { it.first == language }?.second ?: "Любой"
+    val stationColors = listOf(
+        Color(0xFFEF4056), Color(0xFF8A6CF4), Color(0xFF2F82C9),
+        Color(0xFF615BA7), Color(0xFF4FBEA2), Color(0xFFE24BA2),
+    )
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 34.dp),
+        verticalArrangement = Arrangement.spacedBy(22.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = DesktopPageGutter, end = DesktopPageGutter, top = 22.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Моя волна", fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Бесконечный поток, который учится на твоих вкусах",
+                    color = DesktopSecondary,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            Surface(
+                color = DesktopGlass,
+                shape = RoundedCornerShape(percent = 50),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+            ) {
+                Row(Modifier.padding(horizontal = 13.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.GraphicEq, null, tint = Color(0xFFFF4968), modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text("Персонально", style = MaterialTheme.typography.labelMedium, color = DesktopSecondary)
+                }
+            }
+        }
+
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = DesktopPageGutter),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilterChip(
+                selected = selectedHomeTab == "popular",
+                onClick = { selectedHomeTab = "popular" },
+                label = { Text("Популярное") },
+                colors = desktopChipColors(),
+            )
+            FilterChip(
+                selected = selectedHomeTab == "history",
+                onClick = { selectedHomeTab = "history" },
+                label = { Text("История") },
+                colors = desktopChipColors(),
+            )
+        }
+
+        if (selectedHomeTab == "popular") {
+        Box(
+            Modifier.fillMaxWidth().padding(horizontal = DesktopPageGutter)
+                .heightIn(min = 260.dp)
+                .clip(RoundedCornerShape(26.dp))
+                .background(Brush.linearGradient(listOf(Color(0xFF652633), Color(0xFF1E2029), Color(0xFF342D62))))
+                .border(1.dp, Color.White.copy(alpha = 0.11f), RoundedCornerShape(26.dp))
+                .padding(28.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(13.dp)) {
+                    Text(
+                        if (currentSong != null) "СЕЙЧАС ИГРАЕТ" else "ТВОЯ ПЕРСОНАЛЬНАЯ СТАНЦИЯ",
+                        color = Color.White.copy(alpha = 0.66f),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.4.sp,
+                    )
+                    Text(
+                        currentSong?.title ?: "Волна ещё не запущена",
+                        color = Color.White,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        currentSong?.artist ?: "Яндекс Музыка подберёт треки по твоим лайкам и прослушиваниям",
+                        color = Color.White.copy(alpha = 0.76f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Button(
+                        onClick = if (signedIn) onPlay else onSignIn,
+                        enabled = !starting,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFFFF405B),
+                            contentColor = Color.White,
+                        ),
+                        shape = RoundedCornerShape(percent = 50),
+                    ) {
+                        Icon(
+                            if (currentSong != null && isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            when {
+                                !signedIn -> "Подключить Яндекс Музыку"
+                                starting -> "Подбираем треки…"
+                                currentSong != null && isPlaying -> "Перезапустить станцию"
+                                else -> "Включить «${stations.firstOrNull { it.stationId == selectedStationId }?.title ?: "Мою волну"}»"
+                            },
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    if (currentSong != null) {
+                        Text(
+                            if (isPlaying) "В эфире · рекомендации обновляются автоматически"
+                            else "Пауза · продолжи воспроизведение в плеере",
+                            color = Color.White.copy(alpha = 0.65f),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+                if (currentSong != null) {
+                    Spacer(Modifier.width(24.dp))
+                    DesktopArtwork(
+                        currentSong.thumbnailUrl,
+                        Modifier.size(190.dp).clip(RoundedCornerShape(18.dp)),
+                        px = HEADER_ART_PX,
+                    )
+                } else {
+                    Spacer(Modifier.width(20.dp))
+                    Box(
+                        Modifier.size(150.dp).clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.08f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.GraphicEq, null, tint = Color.White, modifier = Modifier.size(58.dp))
+                    }
+                }
+            }
+        }
+
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = DesktopPageGutter),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Настройки волны", fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                Text("Подстрой поток под настроение, знакомство и язык", color = DesktopSecondary, style = MaterialTheme.typography.bodySmall)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFF35C978)))
+                Spacer(Modifier.width(7.dp))
+                Text("Параметры станции", color = DesktopSecondary, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = DesktopPageGutter),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            DesktopWaveSettingCard("Настроение", "Энергия и эмоция потока", moods, moodEnergy, onMoodChange, Modifier.weight(1f))
+            DesktopWaveSettingCard("Характер", "Насколько знакомой будет музыка", characters, diversity, onDiversityChange, Modifier.weight(1f))
+            DesktopWaveSettingCard("Язык", "На каком языке звучат песни", languages, language, onLanguageChange, Modifier.weight(1f))
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = DesktopPageGutter),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text("Станция", color = DesktopSecondary, style = MaterialTheme.typography.labelMedium)
+            Surface(
+                modifier = Modifier.weight(1f),
+                color = DesktopGlass,
+                shape = RoundedCornerShape(12.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
+            ) {
+                Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.GraphicEq, null, tint = Color(0xFFFF4968))
+                    Spacer(Modifier.width(10.dp))
+                    Text(stations.firstOrNull { it.stationId == selectedStationId }?.title ?: "Моя волна", fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.weight(1f))
+                    Icon(Icons.Rounded.KeyboardArrowDown, null, tint = DesktopSecondary)
+                }
+            }
+            Button(
+                onClick = onSaveSettings,
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF405B), contentColor = Color.White),
+                shape = RoundedCornerShape(percent = 50),
+            ) {
+                Icon(Icons.Rounded.Tune, null)
+                Spacer(Modifier.width(6.dp))
+                Text("Сохранить")
+            }
+        }
+
+        Row(
+            Modifier.fillMaxWidth().padding(start = DesktopPageGutter, end = DesktopPageGutter),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Подборки музыки", fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.weight(1f))
+            Text(
+                if (stationsLoading) "Загружаем станции…" else "Настроения, занятия, жанры и эпохи",
+                color = DesktopSecondary,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        DesktopScrollableRow(gutter = DesktopPageGutter, spacing = 14.dp) {
+            items(stations, key = { it.stationId }) { station ->
+                val selected = station.stationId == selectedStationId
+                val index = stations.indexOf(station).coerceAtLeast(0)
+                val color = stationColors[index % stationColors.size]
+                Column(
+                    Modifier.width(148.dp).clip(RoundedCornerShape(13.dp))
+                        .background(if (selected) color.copy(alpha = 0.12f) else Color.Transparent)
+                        .border(
+                            if (selected) 1.dp else 0.dp,
+                            if (selected) color.copy(alpha = 0.70f) else Color.Transparent,
+                            RoundedCornerShape(13.dp),
+                        )
+                        .clickable { onSelectStation(station.stationId) }
+                        .padding(7.dp),
+                ) {
+                    Box(
+                        Modifier.fillMaxWidth().height(124.dp).clip(RoundedCornerShape(14.dp))
+                            .background(Brush.linearGradient(listOf(color, color.copy(alpha = 0.50f)))),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (station.imageUrl != null) {
+                            DesktopArtwork(station.imageUrl, Modifier.fillMaxSize(), px = CARD_ART_PX)
+                        } else {
+                            val stationIcon = when (index % 6) {
+                                0 -> Icons.Rounded.GraphicEq
+                                1 -> Icons.Rounded.Headphones
+                                2 -> Icons.Rounded.Album
+                                3 -> Icons.Rounded.Bedtime
+                                4 -> Icons.Rounded.Language
+                                else -> Icons.Rounded.Tune
+                            }
+                            Icon(stationIcon, null, tint = Color.White, modifier = Modifier.size(50.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(station.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        station.subtitle.ifBlank { station.stationId },
+                        color = DesktopSecondary,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        if (currentSong != null && upcoming.isNotEmpty()) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = DesktopPageGutter),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Дальше в эфире", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.weight(1f))
+                    Text(if (upcoming.size <= 6) "Загружаем продолжение по мере прослушивания" else "", color = DesktopSecondary, style = MaterialTheme.typography.labelSmall)
+                }
+                upcoming.forEachIndexed { index, song ->
+                    DesktopSongRow(song, song.videoId in likedIds, onClick = onUpcomingClick, onToggleLike = null, number = index + 1)
+                }
+            }
+        }
+
+        shelves.filterNot { it.title.equals("Недавно прослушано", ignoreCase = true) }.forEach { shelf ->
+            if (shelf.items.isNotEmpty()) {
+                if (shelf.title.contains("чарт", ignoreCase = true) || shelf.title.contains("топ трек", ignoreCase = true)) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = DesktopPageGutter),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(shelf.title, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(22.dp)) {
+                            shelf.items.take(12).chunked(6).forEach { column ->
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    column.forEachIndexed { index, item ->
+                                        DesktopSongRow(
+                                            song = item.toSong(),
+                                            liked = item.videoId in likedIds,
+                                            onClick = { onItemClick(item, shelf.title) },
+                                            onToggleLike = null,
+                                            number = index + 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (shelf.title.contains("рекомендует", ignoreCase = true)) {
+                    DesktopRecommendationShelf(shelf = shelf, onItemClick = onItemClick)
+                } else {
+                    DesktopShelf(shelf = shelf, onItemClick = onItemClick)
+                }
+            }
+        }
+        } else {
+            val historyShelf = shelves.firstOrNull {
+                it.title.equals("Недавно прослушано", ignoreCase = true) ||
+                    it.title.equals("История", ignoreCase = true)
+            }
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = DesktopPageGutter),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("История прослушивания", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                if (historyShelf == null || historyShelf.items.isEmpty()) {
+                    Text("Здесь появятся треки, которые ты слушал.", color = DesktopSecondary)
+                } else {
+                    historyShelf.items.forEachIndexed { index, item ->
+                        DesktopSongRow(
+                            song = item.toSong(),
+                            liked = item.videoId in likedIds,
+                            onClick = { onItemClick(item, "История") },
+                            onToggleLike = null,
+                            number = index + 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopRecommendationShelf(
+    shelf: HomeShelf,
+    onItemClick: (ShelfItem, String?) -> Unit,
+) {
+    Column {
+        SectionTitle(shelf.title, shelf.subtitle, DesktopPageGutter)
+        DesktopScrollableRow(gutter = DesktopPageGutter, spacing = 12.dp) {
+            items(shelf.items, key = { it.videoId ?: it.browseId ?: it.title }) { item ->
+                Row(
+                    Modifier
+                        .width(320.dp)
+                        .height(82.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFF182A3A), Color(0xFF34413D), Color(0xFF4A4A3A)),
+                            ),
+                        )
+                        .clickable { onItemClick(item, shelf.title) }
+                        .padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    DesktopArtwork(
+                        item.thumbnailUrl,
+                        Modifier.size(64.dp).clip(RoundedCornerShape(9.dp)),
+                        px = ROW_ART_PX,
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(item.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(item.subtitle, color = Color.White.copy(alpha = 0.68f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Icon(Icons.Rounded.PlayCircle, null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(30.dp))
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DesktopWaveSettingCard(
+    title: String,
+    subtitle: String,
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier.clip(RoundedCornerShape(18.dp))
+            .background(DesktopGlass.copy(alpha = 0.80f))
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        Text(title, fontWeight = FontWeight.Bold)
+        Text(subtitle, color = DesktopSecondary, style = MaterialTheme.typography.bodySmall)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            options.forEach { (value, label) ->
+                FilterChip(
+                    selected = selected == value,
+                    onClick = { onSelect(value) },
+                    label = { Text(label, maxLines = 1) },
+                    colors = desktopChipColors(),
+                )
+            }
+        }
+    }
 }
 
 @Composable
