@@ -2475,9 +2475,23 @@ fun LumenDesktopApp() {
         val generation = ++homeGeneration
         val signedIn = YandexMusicApi.isConnected
         homeIdentity = "$signedIn/${DesktopAccounts.activeAccountId()}"
-        homeState = UiState.Loading
+        // Keep the account's Liked Music shelf visible while Home refreshes. The old
+        // flow briefly replaced it with Loading and then lost it because the empty
+        // Home feed does not carry personal playlists.
+        val likedSongs = (libraryState as? UiState.Success)?.data?.likedSongs.orEmpty()
+        val likedShelf = likedSongs.take(36).takeIf { it.isNotEmpty() }?.let { songs ->
+            HomeShelf(
+                title = "Мне нравится",
+                subtitle = "${likedSongs.size} треков из твоей коллекции",
+                items = songs.map { song ->
+                    ShelfItem(song.title, song.artist, song.thumbnailUrl, song.videoId, null)
+                },
+            )
+        }
+        homeState = UiState.Success(listOfNotNull(likedShelf))
         homeContinuation = null
         homeSeenTitles.clear()
+        if (likedShelf != null) homeSeenTitles.add(likedShelf.title.lowercase())
         homeLoadingMore = false
         homeRecentsLoading = signedIn
         scope.launch {
