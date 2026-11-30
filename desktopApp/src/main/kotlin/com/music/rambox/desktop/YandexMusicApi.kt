@@ -299,7 +299,7 @@ internal object YandexMusicApi {
     suspend fun home(): Result<HomeFeed> = runCatching {
         val token = activeToken()
         val uid = _account.value?.uid ?: accountFor(token).uid
-        val blocks = "personalplaylists,promotions,new-releases,new-playlists,mixes,chart,artists,albums,playlists,play_contexts,podcasts"
+        val blocks = "personalplaylists,promotions,new-releases,new-playlists,mixes,chart,artists,albums,playlists,play_contexts"
         val landing = request(token, "/landing3?blocks=$blocks&eitherUserId=${enc(uid)}")
             .obj("result") ?: error("Яндекс не вернул главную страницу.")
         val shelves = landing.array("blocks").orEmpty().mapNotNull(::landingShelf)
@@ -1367,8 +1367,10 @@ internal object YandexMusicApi {
         array("artists").orEmpty().mapNotNull { it.string("name") }.joinToString(", ")
 
     private fun yandexBrowseIdFromUrl(raw: String): String? {
-        val value = raw.substringAfter("yandexmusic://", raw)
-        val segments = value.substringBefore('?').trim('/').split('/')
+        val withoutScheme = raw.substringAfter("yandexmusic://", raw)
+        val path = runCatching { URI.create(withoutScheme).path }.getOrNull()
+            ?: withoutScheme.substringBefore('?')
+        val segments = path.trim('/').split('/')
         return when {
             segments.size >= 2 && segments[0] == "album" -> "ym:album:${segments[1]}"
             segments.size >= 2 && segments[0] == "artist" -> "ym:artist:${segments[1]}"
