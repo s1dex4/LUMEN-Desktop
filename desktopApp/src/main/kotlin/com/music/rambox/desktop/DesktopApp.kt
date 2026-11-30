@@ -884,6 +884,19 @@ fun LumenDesktopApp() {
         if (partyTrackChangeBlocked()) return
         scope.launch {
             waveStarting = true
+            val stationSettingsKey = "my_wave_settings_saved_${station.stationId}"
+            if (!persistence.boolean(stationSettingsKey, false)) {
+                YandexMusicApi.setMyWaveSettings(
+                    station.stationId,
+                    waveMoodEnergy,
+                    waveDiversity,
+                    waveLanguage,
+                ).onSuccess {
+                    persistence.saveBoolean(stationSettingsKey, true)
+                }.onFailure {
+                    DesktopTrackLog.log("Yandex station settings could not be synced: ${it.message}")
+                }
+            }
             DesktopSearchClient.startRadioSession(
                 seed = station.stationId,
                 diversity = waveDiversity,
@@ -3979,16 +3992,24 @@ fun LumenDesktopApp() {
                                 onLanguageChange = { waveLanguage = it },
                                 onSaveSettings = {
                                     scope.launch {
-                                        YandexMusicApi.setMyWaveSettings(waveMoodEnergy, waveDiversity, waveLanguage)
-                                            .onSuccess {
-                                                persistence.saveString("my_wave_mood_energy", waveMoodEnergy)
-                                                persistence.saveString("my_wave_diversity", waveDiversity)
-                                                persistence.saveString("my_wave_language", waveLanguage)
-                                                DesktopPlayerHost.showMessage("Настройки Моей волны синхронизированы")
-                                                if (activeWaveStationId == "user:onyourwave") {
-                                                    startWaveStation(selectedWaveStation)
-                                                }
+                                        YandexMusicApi.setMyWaveSettings(
+                                            selectedWaveStation.stationId,
+                                            waveMoodEnergy,
+                                            waveDiversity,
+                                            waveLanguage,
+                                        ).onSuccess {
+                                            persistence.saveString("my_wave_mood_energy", waveMoodEnergy)
+                                            persistence.saveString("my_wave_diversity", waveDiversity)
+                                            persistence.saveString("my_wave_language", waveLanguage)
+                                            persistence.saveBoolean(
+                                                "my_wave_settings_saved_${selectedWaveStation.stationId}",
+                                                true,
+                                            )
+                                            DesktopPlayerHost.showMessage("Настройки волны синхронизированы")
+                                            if (activeWaveStationId == selectedWaveStation.stationId) {
+                                                startWaveStation(selectedWaveStation)
                                             }
+                                        }
                                             .onFailure {
                                                 DesktopPlayerHost.showMessage("Не удалось сохранить настройки: ${it.message}")
                                             }
