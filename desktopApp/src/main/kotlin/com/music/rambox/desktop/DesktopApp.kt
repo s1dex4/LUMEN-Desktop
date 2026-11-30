@@ -1855,7 +1855,7 @@ fun LumenDesktopApp() {
         // This does not start audio or alter the queue; when Next is pressed (or the
         // track ends), stream resolution can reuse the cached signed URL.
         if (next?.videoId?.startsWith("ym:") == true) {
-            val maxKbps = DesktopSourceRegistry.ceiling(audioQuality).maxKbps
+            val maxKbps = audioQuality.maxKbps
             scope.launch {
                 YandexMusicApi.prefetchStream(next, maxKbps)
             }
