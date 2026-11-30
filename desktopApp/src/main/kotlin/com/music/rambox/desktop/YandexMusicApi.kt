@@ -108,6 +108,7 @@ internal object YandexMusicApi {
                 if ((failure as? YandexApiException)?.status in setOf(401, 403)) {
                     clearToken()
                     _account.value = null
+                    clearStreamCache()
                 }
             }
     }
@@ -122,6 +123,7 @@ internal object YandexMusicApi {
             }
             persistence.saveString(ACCOUNT_NAME_KEY, verified.name)
             _account.value = verified
+            clearStreamCache()
             exploreShelvesCache.clear()
             DesktopTrackLog.log("Yandex Music connected as ${verified.name}")
             verified
@@ -137,7 +139,13 @@ internal object YandexMusicApi {
         rotorSessionPlayedIds.clear()
         rotorSessionTrackBatches.clear()
         exploreShelvesCache.clear()
+        clearStreamCache()
         DesktopTrackLog.log("Yandex Music disconnected")
+    }
+
+    private fun clearStreamCache() {
+        streamCache.clear()
+        streamLocks.clear()
     }
 
     private fun saveToken(token: String): Boolean {
