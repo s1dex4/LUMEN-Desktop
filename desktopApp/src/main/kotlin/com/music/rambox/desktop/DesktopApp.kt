@@ -550,6 +550,18 @@ fun LumenDesktopApp() {
     var searchLoading by remember { mutableStateOf(false) }
     var searchError by remember { mutableStateOf<String?>(null) }
     var homeState by remember { mutableStateOf<UiState<List<HomeShelf>>>(UiState.Loading) }
+    var waveStations by remember {
+        mutableStateOf(listOf(DesktopWaveStation("Моя волна", "Персональный поток", "user:onyourwave")))
+    }
+    var waveStationLoading by remember { mutableStateOf(false) }
+    var waveStarting by remember { mutableStateOf(false) }
+    var activeWaveStationId by remember { mutableStateOf<String?>(null) }
+    var activeWaveTitle by remember { mutableStateOf<String?>(null) }
+    var waveTopUpLoading by remember { mutableStateOf(false) }
+    var waveLastRequestedTail by remember { mutableStateOf<String?>(null) }
+    var waveMoodEnergy by remember { mutableStateOf(persistence.string("my_wave_mood_energy", "active")) }
+    var waveDiversity by remember { mutableStateOf(persistence.string("my_wave_diversity", "default")) }
+    var waveLanguage by remember { mutableStateOf(persistence.string("my_wave_language", "any")) }
     // The home feed is paged: `FEmusic_home` answers with a couple of shelves and a token, and
     // everything else arrives by following it.
     var homeContinuation by remember { mutableStateOf<String?>(null) }
@@ -866,6 +878,74 @@ fun LumenDesktopApp() {
         playCurrent(startPlaying)
     }
 
+    /** Starts a station from Yandex's rotor catalogue without first rendering its queue as a shelf. */
+    fun startWaveStation(station: DesktopWaveStation) {
+        if (partyTrackChangeBlocked()) return
+        scope.launch {
+            waveStarting = true
+            DesktopSearchClient.stationRadio(station.stationId).fold(
+                onSuccess = { tracks ->
+                    val tagged = tracks.distinctBy(Song::videoId)
+                        .map { it.copy(radioName = station.title) }
+                    if (tagged.isEmpty()) {
+                        DesktopPlayerHost.showMessage("Яндекс пока не вернул треки для станции «${station.title}».")
+                        return@fold
+                    }
+                    activeWaveStationId = station.stationId
+                    activeWaveTitle = station.title
+                    waveLastRequestedTail = null
+                    YandexMusicApi.sendRadioFeedback("radioStarted")
+                    val stationQueue = tagged.mapIndexed { index, song ->
+                        song.asQueueEntry(if (index == 0) QueueTier.CONTEXT else QueueTier.AUTOPLAY)
+                    }
+                    liveQueue = if (shuffle) {
+                        DesktopQueue.shuffledStartingAt(stationQueue, 0)
+                    } else {
+                        DesktopQueue.startingAt(stationQueue, 0)
+                    }
+                    preShuffleOrder = if (shuffle) stationQueue.map(DesktopQueue::orderKey) else emptyList()
+                    playCurrent()
+                },
+                onFailure = {
+                    DesktopPlayerHost.showMessage("Не удалось запустить «${station.title}»: ${it.message}")
+                },
+            )
+            waveStarting = false
+        }
+    }
+
+    /** Fetch the next Yandex rotor batch before the station queue runs dry. */
+    fun topUpMyWave() {
+        val stationId = activeWaveStationId ?: return
+        val title = activeWaveTitle ?: return
+        if (waveTopUpLoading || liveQueue.upcoming.count { it.radioName == title } > 6) return
+        val tail = liveQueue.songs.lastOrNull { it.radioName == title }?.videoId ?: return
+        if (waveLastRequestedTail == tail) return
+        waveLastRequestedTail = tail
+        waveTopUpLoading = true
+        scope.launch {
+            DesktopSearchClient.stationRadio(stationId, tail).fold(
+                onSuccess = { tracks ->
+                    val known = liveQueue.songs.mapTo(HashSet(), Song::videoId)
+                    val more = tracks
+                        .filterNot { it.videoId in known }
+                        .map { it.copy(radioName = title).asQueueEntry(QueueTier.AUTOPLAY) }
+                    if (more.isNotEmpty()) {
+                        liveQueue = liveQueue.append(more)
+                        saveQueue()
+                    } else {
+                        DesktopTrackLog.log("Yandex rotor returned no new tracks for $stationId after $tail")
+                    }
+                },
+                onFailure = {
+                    waveLastRequestedTail = null
+                    DesktopTrackLog.log("Yandex rotor continuation failed: ${it.message}")
+                },
+            )
+            waveTopUpLoading = false
+        }
+    }
+
     /** Opens the Spotify sign-in window for an `sp_dc`, or closes the one already open. */
     fun signInToSpotify() {
         spotifySignInJob?.let {
@@ -1019,8 +1099,10 @@ fun LumenDesktopApp() {
                 DesktopTrackLog.log("Yandex My Wave returned no recommendations for '${song.title}'")
                 return@launch
             }
+            activeWaveStationId = "user:onyourwave"
+            activeWaveTitle = song.title
+            waveLastRequestedTail = null
             YandexMusicApi.sendRadioFeedback("radioStarted", seed)
-            YandexMusicApi.sendRadioFeedback("trackStarted", related.firstOrNull())
             val station = listOf(seed.asQueueEntry(QueueTier.CONTEXT)) +
                 related.map { it.asQueueEntry(QueueTier.AUTOPLAY) }
             liveQueue = if (shuffle) DesktopQueue.shuffledStartingAt(station, 0) else DesktopQueue(station, 0)
