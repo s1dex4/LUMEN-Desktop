@@ -7430,15 +7430,19 @@ private fun DesktopMyWavePage(
                             .background(Brush.linearGradient(listOf(color, color.copy(alpha = 0.50f)))),
                         contentAlignment = Alignment.Center,
                     ) {
-                        val stationIcon = when (index % 6) {
-                            0 -> Icons.Rounded.GraphicEq
-                            1 -> Icons.Rounded.Headphones
-                            2 -> Icons.Rounded.Album
-                            3 -> Icons.Rounded.Bedtime
-                            4 -> Icons.Rounded.Language
-                            else -> Icons.Rounded.Tune
+                        if (station.imageUrl != null) {
+                            DesktopArtwork(station.imageUrl, Modifier.fillMaxSize(), px = CARD_ART_PX)
+                        } else {
+                            val stationIcon = when (index % 6) {
+                                0 -> Icons.Rounded.GraphicEq
+                                1 -> Icons.Rounded.Headphones
+                                2 -> Icons.Rounded.Album
+                                3 -> Icons.Rounded.Bedtime
+                                4 -> Icons.Rounded.Language
+                                else -> Icons.Rounded.Tune
+                            }
+                            Icon(stationIcon, null, tint = Color.White, modifier = Modifier.size(50.dp))
                         }
-                        Icon(stationIcon, null, tint = Color.White, modifier = Modifier.size(50.dp))
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(station.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -7493,6 +7497,8 @@ private fun DesktopMyWavePage(
                             }
                         }
                     }
+                } else if (shelf.title.contains("рекомендует", ignoreCase = true)) {
+                    DesktopRecommendationShelf(shelf = shelf, onItemClick = onItemClick)
                 } else {
                     DesktopShelf(shelf = shelf, onItemClick = onItemClick)
                 }
@@ -7520,6 +7526,46 @@ private fun DesktopMyWavePage(
                             number = index + 1,
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopRecommendationShelf(
+    shelf: HomeShelf,
+    onItemClick: (ShelfItem, String?) -> Unit,
+) {
+    Column {
+        SectionTitle(shelf.title, shelf.subtitle, DesktopPageGutter)
+        DesktopScrollableRow(gutter = DesktopPageGutter, spacing = 12.dp) {
+            items(shelf.items, key = { it.videoId ?: it.browseId ?: it.title }) { item ->
+                Row(
+                    Modifier
+                        .width(320.dp)
+                        .height(82.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFF182A3A), Color(0xFF34413D), Color(0xFF4A4A3A)),
+                            ),
+                        )
+                        .clickable { onItemClick(item, shelf.title) }
+                        .padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    DesktopArtwork(
+                        item.thumbnailUrl,
+                        Modifier.size(64.dp).clip(RoundedCornerShape(9.dp)),
+                        px = ROW_ART_PX,
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(item.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(item.subtitle, color = Color.White.copy(alpha = 0.68f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Icon(Icons.Rounded.PlayCircle, null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(30.dp))
                 }
             }
         }
