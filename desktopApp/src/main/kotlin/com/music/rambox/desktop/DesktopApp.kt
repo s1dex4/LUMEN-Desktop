@@ -1053,6 +1053,34 @@ fun LumenDesktopApp() {
         }
         persistence.saveLikedIds(likedIds)
         persistence.saveDislikedIds(dislikedIds)
+
+        // Keep the Library's Liked Music collection in sync immediately, instead of
+        // waiting for the next full account refresh after every like/unlike action.
+        val currentLibrary = (libraryState as? UiState.Success)?.data
+        if (currentLibrary != null) {
+            val updatedLikedSongs = if (status == LikeStatus.LIKE) {
+                listOf(song) + currentLibrary.likedSongs.filterNot { it.videoId == song.videoId }
+            } else {
+                currentLibrary.likedSongs.filterNot { it.videoId == song.videoId }
+            }
+            val oldCollection = currentLibrary.shelves.firstOrNull { it.title == "Коллекция" }
+            val oldLikesCard = oldCollection?.items?.firstOrNull()
+            val uid = YandexMusicApi.account.value?.uid
+            val likesCard = ShelfItem(
+                title = "Мне нравится",
+                subtitle = "${updatedLikedSongs.size} треков",
+                thumbnailUrl = updatedLikedSongs.firstOrNull()?.thumbnailUrl,
+                videoId = null,
+                browseId = oldLikesCard?.browseId ?: uid?.let { "ym:likes:$it" },
+            )
+            val updatedCollection = HomeShelf("Коллекция", listOf(likesCard))
+            val updatedShelves = currentLibrary.shelves
+                .filterNot { it.title == "Коллекция" }
+                .let { listOf(updatedCollection) + it }
+            libraryState = UiState.Success(
+                currentLibrary.copy(likedSongs = updatedLikedSongs, shelves = updatedShelves),
+            )
+        }
         scope.launch {
             DesktopSearchClient.rate(song.videoId, status)
                 .onFailure { DesktopTrackLog.log("Yandex rating ${song.videoId} failed: ${it.message}") }
