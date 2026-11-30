@@ -47,7 +47,12 @@ import javax.crypto.spec.SecretKeySpec
 
 internal data class YandexAccount(val uid: String, val name: String)
 internal data class YandexLyrics(val format: String, val lines: List<LyricLine>)
-internal data class DesktopWaveStation(val title: String, val subtitle: String, val stationId: String)
+internal data class DesktopWaveStation(
+    val title: String,
+    val subtitle: String,
+    val stationId: String,
+    val imageUrl: String? = null,
+)
 internal data class DesktopWaveBatch(val tracks: List<Song>, val batchId: String?)
 
 /**
@@ -426,6 +431,8 @@ internal object YandexMusicApi {
                     subtitle = result.string("rupDescription")
                         ?: station.string("description").orEmpty(),
                     stationId = stationId,
+                    imageUrl = station.string("fullImageUrl")?.let { coverUrl(it, 600) }
+                        ?: station.obj("icon")?.string("imageUrl")?.let { coverUrl(it, 600) },
                 )
             }
         }.getOrDefault(emptyList())
@@ -442,6 +449,8 @@ internal object YandexMusicApi {
                         title = item.string("name") ?: "$type:$tag",
                         subtitle = item.string("description").orEmpty(),
                         stationId = "$type:$tag",
+                        imageUrl = item.string("fullImageUrl")?.let { coverUrl(it, 600) }
+                            ?: item.obj("icon")?.string("imageUrl")?.let { coverUrl(it, 600) },
                     )
                 }
             }
