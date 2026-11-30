@@ -15,6 +15,9 @@ import com.music.rambox.data.model.SearchResult
 import com.music.rambox.data.model.ShelfItem
 import com.music.rambox.data.model.Song
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -809,11 +812,16 @@ internal object YandexMusicApi {
             }
             id?.takeIf { it.substringBefore(':').matches(Regex("\\d+")) }
         }.distinct()
-        val liked = ids.chunked(50).flatMap { batch ->
-            val query = batch.joinToString(",") { trackId(it) }
-            val tracks = request(token, "/tracks?track-ids=${enc(query)}")
-                .array("result").orEmpty()
-            tracks.mapNotNull { it.asTrack() }
+        // Fetch like batches concurrently instead of waiting for each 50-track request in series.
+        val liked = coroutineScope {
+            ids.chunked(50).map { batch ->
+                async {
+                    val query = batch.joinToString(",") { trackId(it) }
+                    request(token, "/tracks?track-ids=${enc(query)}")
+                        .array("result").orEmpty()
+                        .mapNotNull { it.asTrack() }
+                }
+            }.awaitAll().flatten()
         }
         val playlistsRoot = request(token, "/users/${account.uid}/playlists/list")
         val playlists = playlistsRoot.array("result").orEmpty().mapNotNull { item ->
