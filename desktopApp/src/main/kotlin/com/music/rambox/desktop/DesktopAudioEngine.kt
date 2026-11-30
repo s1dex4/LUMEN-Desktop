@@ -475,7 +475,11 @@ class DesktopPlaybackEngine(
         }
         nextResolveJob?.cancel()
         clearUpcoming()
-        if (song == null || transitionSecondsFor(song) == 0) return
+        if (song == null) return
+        // Warm the next track even when crossfade is disabled. The decoder and its
+        // network read-ahead run in the background; finishTrack() can promote it
+        // immediately, instead of starting two Yandex requests after the current
+        // song has already ended.
         nextSong = song
         // A download plays from its file, here as in [loadInternal] — never from whichever source
         // would have answered for it.
