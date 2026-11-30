@@ -80,6 +80,7 @@ internal object YandexMusicApi {
     private var rotorSessionId: String? = null
     private var rotorSessionBatchId: String? = null
     private val rotorSessionPlayedIds = ArrayList<String>()
+    private val rotorSessionTrackBatches = HashMap<String, String>()
 
     suspend fun restore() {
         val token = readToken() ?: run {
@@ -122,6 +123,7 @@ internal object YandexMusicApi {
         rotorSessionId = null
         rotorSessionBatchId = null
         rotorSessionPlayedIds.clear()
+        rotorSessionTrackBatches.clear()
         exploreShelvesCache.clear()
         DesktopTrackLog.log("Yandex Music disconnected")
     }
@@ -384,10 +386,14 @@ internal object YandexMusicApi {
             ?: error("Яндекс не вернул ID радиосессии.")
         rotorSessionBatchId = result.string("batchId")
         rotorSessionPlayedIds.clear()
+        rotorSessionTrackBatches.clear()
         rotorBatchId = rotorSessionBatchId
         val tracks = result.array("sequence").orEmpty()
             .mapNotNull { item -> (item.obj("track") ?: item).asTrack() }
             .distinctBy(Song::videoId)
+        rotorSessionBatchId?.let { batch ->
+            tracks.forEach { rotorSessionTrackBatches[trackId(it.videoId)] = batch }
+        }
         if (tracks.isEmpty()) error("Яндекс создал волну, но не вернул первую партию треков.")
         DesktopWaveBatch(tracks, rotorSessionBatchId)
     }
@@ -414,6 +420,9 @@ internal object YandexMusicApi {
         val tracks = result.array("sequence").orEmpty()
             .mapNotNull { item -> (item.obj("track") ?: item).asTrack() }
             .distinctBy(Song::videoId)
+        rotorSessionBatchId?.let { batch ->
+            tracks.forEach { rotorSessionTrackBatches[trackId(it.videoId)] = batch }
+        }
         DesktopWaveBatch(tracks, rotorSessionBatchId)
     }
 
@@ -429,6 +438,10 @@ internal object YandexMusicApi {
         val allowed = setOf("radioStarted", "trackStarted", "trackFinished", "skip")
         if (event !in allowed) return
         val sessionId = rotorSessionId ?: return
+        val songId = song?.let { trackId(it.videoId) }
+        if (event == "trackFinished" || event == "skip") {
+            songId?.let { if (it !in rotorSessionPlayedIds) rotorSessionPlayedIds += it }
+        }
         runCatching {
             val token = activeToken()
             val timestamp = quoted(java.time.Instant.now().toString())
@@ -436,17 +449,12 @@ internal object YandexMusicApi {
                 "\"type\":${quoted(event)}",
                 "\"timestamp\":$timestamp",
             )
-            song?.let { fields += "\"trackId\":${quoted(trackId(it.videoId))}" }
+            songId?.let { fields += "\"trackId\":${quoted(it)}" }
             totalPlayedSeconds?.let { fields += "\"totalPlayedSeconds\":${it.coerceAtLeast(0)}" }
-            val batch = rotorSessionBatchId?.let { ",\"batchId\":${quoted(it)}" }.orEmpty()
+            val batchId = songId?.let { rotorSessionTrackBatches[it] } ?: rotorSessionBatchId
+            val batch = batchId?.let { ",\"batchId\":${quoted(it)}" }.orEmpty()
             val payload = "{\"event\":{${fields.joinToString(",")}}$batch}"
             request(token, "/rotor/session/${enc(sessionId)}/feedback", "POST", payload)
-            if (event == "trackFinished" || event == "skip") {
-                song?.let { played ->
-                    val id = trackId(played.videoId)
-                    if (id !in rotorSessionPlayedIds) rotorSessionPlayedIds += id
-                }
-            }
         }.onFailure { DesktopTrackLog.log("Yandex radio session feedback failed: ${it.message}") }
     }
 
@@ -753,10 +761,12 @@ internal object YandexMusicApi {
      * The backend currently accepts these values through the JSON settings3 endpoint.
      */
     suspend fun setMyWaveSettings(
+        stationId: String,
         moodEnergy: String,
         diversity: String,
         language: String,
     ): Result<Unit> = runCatching {
+        require(stationId.matches(Regex("[a-zA-Z]+:[a-zA-Z0-9_-]+"))) { "Некорректная станция Яндекс Музыки." }
         require(moodEnergy in setOf("all", "fun", "active", "calm", "sad"))
         require(diversity in setOf("default", "favorite", "popular", "discover"))
         require(language in setOf("any", "russian", "not-russian"))
@@ -765,7 +775,7 @@ internal object YandexMusicApi {
             "\"diversity\":${quoted(diversity)}," +
             "\"language\":${quoted(language)}," +
             "\"type\":\"rotor\"}"
-        request(token, "/rotor/station/user:onyourwave/settings3", "POST", payload)
+        request(token, "/rotor/station/$stationId/settings3", "POST", payload)
     }.map { Unit }
 
     suspend fun sendRadioFeedback(event: String, song: Song? = null, totalPlayedSeconds: Int? = null) {
