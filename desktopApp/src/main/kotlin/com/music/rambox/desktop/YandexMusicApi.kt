@@ -413,13 +413,13 @@ internal object YandexMusicApi {
             }
             "mix-link" -> {
                 val url = data.string("url") ?: return null
-                val tag = url.trimEnd('/').substringAfterLast('/').takeIf(String::isNotBlank) ?: return null
+                val browseId = yandexBrowseIdFromUrl(url) ?: return null
                 ShelfItem(
                     title = data.string("title") ?: "Подборка",
                     subtitle = data.string("subtitle") ?: data.string("description").orEmpty(),
                     thumbnailUrl = data.coverUrl() ?: data.artistCover(),
                     videoId = null,
-                    browseId = "ym:tag:$tag",
+                    browseId = browseId,
                 )
             }
             else -> null
