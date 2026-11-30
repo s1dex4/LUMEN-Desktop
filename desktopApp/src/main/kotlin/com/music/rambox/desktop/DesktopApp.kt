@@ -1997,12 +1997,12 @@ fun LumenDesktopApp() {
     // История Яндекс Музыки, which is what the home feed is built out of.
     DisposableEffect(playback.song?.videoId) {
         val endingSong = playback.song
+        val durationSeconds = (playback.durationMs / 1_000).takeIf { it > 0L }
         val previous = playbackEngine.state.value.positionMs / 1_000
         onDispose {
             DesktopPlaybackTracker.onTrackChanged(previous)
             if (endingSong?.radioName != null) {
-                val duration = endingSong.durationText?.let(::durationSecondsForDesktop)
-                val event = if (duration != null && previous >= duration - 2) "trackFinished" else "skip"
+                val event = if (durationSeconds != null && previous >= durationSeconds - 2) "trackFinished" else "skip"
                 scope.launch { YandexMusicApi.sendRadioFeedback(event, endingSong, previous) }
             }
         }
